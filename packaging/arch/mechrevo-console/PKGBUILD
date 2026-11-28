@@ -27,7 +27,7 @@ source=("mechrevo-drivers::git+${_source_url}#commit=${_source_commit}"
         'mechrevo-console.install')
 sha256sums=('SKIP'
             'bca48b9200f8aa66b34f357c3b8cce4f679bba998b6e777afec047bf601576a5'
-            'a5d1c5ec2e60bec3c171f8a076ad4eac2dcd1602ff6971dcb1298d8c0852ee30')
+            '27fda063109a2e977b543485c0372796271b2b9356adf53a17d132043d36d854')
 install=mechrevo-console.install
 
 prepare() {

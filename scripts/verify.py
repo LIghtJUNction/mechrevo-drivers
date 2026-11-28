@@ -40,7 +40,7 @@ PATTERNS: dict[Domain, tuple[str, ...]] = {
                     "test_driver_quality_runtime.py", "test_platform_driver_quality.py",
                     "test_peripheral_driver_failures.py"),
     Domain.CONSOLE: ("test_console_*.py", "test_mechrevo_catalog.py", "test_mechrevo_hotkey.py",
-                     "test_mechrevo_touchpad.py"),
+                     "test_mechrevo_touchpad.py", "test_keyboard_schedule.py"),
     Domain.FAN_AUDIO: ("test_analyze_fan_audio.py",),
     Domain.ALL: ("test_*.py",),
 }

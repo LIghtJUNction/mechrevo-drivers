@@ -10,7 +10,7 @@ import select
 import struct
 import tempfile
 import unittest
-from contextlib import ExitStack, redirect_stdout
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from unittest import mock
 
 
@@ -215,6 +215,89 @@ class ControlFailureTests(unittest.TestCase):
                 self.assertRaisesRegex(RuntimeError, "notify-send"):
             control.send_notification("title", "message")
 
+    def test_fan_boost_requires_enabled_fan_control_and_reports_only_the_profile(self):
+        output = io.StringIO()
+        with mock.patch.object(control, "call_tccd_dbus") as dbus, \
+                mock.patch.object(control, "set_mode") as mode, redirect_stdout(output):
+            for setting in (False, "true", None):
+                dbus.return_value = json.dumps({"type": "s", "data": [
+                    json.dumps({"fanControlEnabled": setting}),
+                ]})
+                with self.assertRaisesRegex(RuntimeError, "风扇控制未启用"):
+                    control.set_fan("boost")
+            mode.assert_not_called()
+            dbus.return_value = json.dumps({"type": "s", "data": ['{"fanControlEnabled":true}']})
+            control.set_fan("boost")
+            mode.assert_called_once_with("boost")
+        self.assertNotIn("100%", output.getvalue())
+
+    def test_dashboard_preserves_sensors_when_optional_controls_fail(self):
+        sensors = {"cpu_temp": "54.2 °C", "gpu_temp": "N/A", "fan1_rpm": "1320", "fan2_rpm": "N/A"}
+        output = io.StringIO()
+        with mock.patch.object(control, "read_hwmon_sensors", return_value=sensors), \
+                mock.patch.object(control, "get_current_mode", side_effect=RuntimeError("tccd down")), \
+                mock.patch.object(control, "get_battery_profile", side_effect=OSError("no battery control")), \
+                mock.patch.object(control, "get_win_lock", return_value=False), \
+                mock.patch.object(control, "touchpad_action", side_effect=RuntimeError("no touchpad")), \
+                mock.patch.object(control, "get_fn_lock", return_value=True), \
+                mock.patch.object(control, "get_screen_color_mode", return_value="standard"), \
+                mock.patch("sys.argv", ["mechrevo-control", "status"]), redirect_stdout(output):
+            self.assertEqual(control.main(), 0)
+        for text in ("54.2 °C", "1320 RPM", "tccd down", "no battery control", "多媒体快捷键优先"):
+            self.assertIn(text, output.getvalue())
+
+    def test_fn_lock_permission_denial_uses_only_the_restricted_console_operation(self):
+        endpoint = mock.Mock()
+        endpoint.write_text.side_effect = PermissionError("root-only")
+        endpoint.read_text.return_value = "1\n"
+        with mock.patch.object(control, "FN_LOCK_PATH", endpoint), \
+                mock.patch.object(control.os, "geteuid", return_value=1000), \
+                mock.patch.object(control.shutil, "which", return_value=None), \
+                mock.patch.object(control, "run_cmd") as command, redirect_stdout(io.StringIO()):
+            control.set_fn_lock(True, notify=False)
+            endpoint.read_text.return_value = "0\n"
+            with self.assertRaisesRegex(RuntimeError, "回读不匹配"):
+                control.set_fn_lock(True, notify=False)
+        self.assertEqual(command.call_args_list, [
+            mock.call(["/usr/bin/mechrevo-console", "oem", "set", "fn-lock", "on"]),
+            mock.call(["/usr/bin/mechrevo-console", "oem", "set", "fn-lock", "on"]),
+        ])
+
+    def test_rgb_cli_uses_the_led_maximum_before_writing_color(self):
+        with tempfile.TemporaryDirectory() as directory:
+            led = Path(directory)
+            for name, value in {"brightness": "1\n", "max_brightness": "4\n", "multi_intensity": "0 0 0\n"}.items():
+                (led / name).write_text(value)
+            with mock.patch.object(control, "RGB_LEDS_DIR", led), redirect_stdout(io.StringIO()), \
+                    mock.patch("sys.argv", ["mechrevo-control", "rgb", "red", "4"]):
+                self.assertEqual(control.main(), 0)
+                self.assertEqual((led / "brightness").read_text(), "4\n")
+                (led / "max_brightness").write_text("2\n")
+                with mock.patch("sys.argv", ["mechrevo-control", "rgb", "green", "3"]), redirect_stderr(io.StringIO()):
+                    self.assertEqual(control.main(), 1)
+                self.assertEqual((led / "multi_intensity").read_text(), "255 0 0\n")
+
+    def test_unavailable_color_temperature_does_not_save_or_notify(self):
+        with mock.patch.object(control, "run_cmd") as command, \
+                mock.patch.object(control, "get_state_file") as state, \
+                mock.patch.object(control, "send_notification") as notify, \
+                self.assertRaisesRegex(RuntimeError, "4500 K"):
+            control.set_screen_color_mode("eyecare")
+        command.assert_not_called()
+        state.assert_not_called()
+        notify.assert_not_called()
+
+    def test_tccd_reload_signals_running_daemon_and_waits_for_profiles(self):
+        expected = [{"id": profile["id"]} for profile in control.MECHREVO_PROFILES]
+        with mock.patch.object(control, "run_cmd", side_effect=["active", ""]) as command, \
+                mock.patch.object(control, "read_tccd_json", side_effect=[[], expected]) as profiles, \
+                mock.patch.object(control.time, "sleep"):
+            control.reload_tccd_profiles()
+        self.assertEqual(profiles.call_count, 2)
+        command.assert_called_with(["systemctl", "kill", "--signal=HUP", "--kill-whom=main", "tccd.service"])
+        with mock.patch.object(control, "run_cmd", side_effect=["active", OSError("denied")]), \
+                self.assertRaisesRegex(RuntimeError, "配置已保存，tccd 重载失败"):
+            control.reload_tccd_profiles()
 
 
 
@@ -323,6 +406,7 @@ class HotkeyStreamTests(unittest.TestCase):
         stack.enter_context(mock.patch.object(Path, "exists", return_value=True))
         stack.enter_context(mock.patch.object(control, "open", side_effect=stream, create=True))
         stack.enter_context(mock.patch.object(control, "sync_oem_profiles"))
+        stack.enter_context(mock.patch.object(control, "KeyboardSchedule"))
         stack.enter_context(mock.patch.object(control, "sync_mode_led_from_profile", return_value="mechrevo_gaming"))
         stack.enter_context(mock.patch.object(select, "select", side_effect=ready))
         stack.enter_context(redirect_stdout(io.StringIO()))
@@ -385,11 +469,14 @@ class EcOnlyModeCycleTests(unittest.TestCase):
 
 
 class EcOnlyHotkeyStreamTests(unittest.TestCase):
-    def run_pipe(self, payload):
+    def run_pipe(self, payload, *, close_writer=False):
         reader, writer = os.pipe()
         self.addCleanup(os.close, reader)
         os.write(writer, payload)
-        self.addCleanup(os.close, writer)
+        if close_writer:
+            os.close(writer)
+        else:
+            self.addCleanup(os.close, writer)
         real_select = select.select
 
         def ready(readers, writers, errors, timeout):
@@ -413,6 +500,8 @@ class EcOnlyHotkeyStreamTests(unittest.TestCase):
         self.read_uefi = stack.enter_context(mock.patch.object(control, "read_uefi_power_mode", return_value=0))
         self.write_uefi = stack.enter_context(mock.patch.object(control, "write_uefi_power_mode"))
         self.apply_tdp = stack.enter_context(mock.patch.object(control, "apply_mode_tdp", return_value=(95, 95, 215)))
+        stack.enter_context(mock.patch.object(control, "KeyboardSchedule"))
+        self.power_supported = stack.enter_context(mock.patch.object(control, "gm6bg0q_power_supported", return_value=True))
         stack.enter_context(mock.patch.object(select, "select", side_effect=ready))
         stack.enter_context(redirect_stdout(io.StringIO()))
 
@@ -463,6 +552,16 @@ class EcOnlyHotkeyStreamTests(unittest.TestCase):
         with self.assertRaisesRegex(OSError, "control device unavailable"):
             control.run_daemon(ec_only=True)
         self.sync_profiles.assert_not_called()
+
+    def test_ec_only_f6_rejects_unqualified_model_before_any_write(self):
+        self.run_pipe(struct.pack("qqHHi", 0, 0, 1, 64, 1), close_writer=True)
+        self.power_supported.return_value = False
+        with mock.patch.object(control, "cycle_hardware_mode") as cycle, \
+                self.assertRaisesRegex(RuntimeError, "disconnected"):
+            control.run_daemon(ec_only=True)
+        cycle.assert_not_called()
+        self.apply_tdp.assert_not_called()
+        self.write_uefi.assert_not_called()
 
 
 class UefiPowerModeTests(unittest.TestCase):
@@ -562,9 +661,10 @@ class ModeTdpProfileTests(unittest.TestCase):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         self.stack.enter_context(mock.patch.object(control.Path, "exists", return_value=True))
-        self.stack.enter_context(mock.patch.object(control.os, "open", return_value=7))
+        self.opened = self.stack.enter_context(mock.patch.object(control.os, "open", return_value=7))
         self.close = self.stack.enter_context(mock.patch.object(control.os, "close"))
-        self.values = [0, 0, 0]
+        self.supported = self.stack.enter_context(mock.patch.object(control, "gm6bg0q_power_supported", return_value=True))
+        self.values = [35, 35, 100]
         self.writes = []
         self.ioctl = self.stack.enter_context(mock.patch.object(control.fcntl, "ioctl", side_effect=self.mode_ioctl))
 
@@ -575,6 +675,11 @@ class ModeTdpProfileTests(unittest.TestCase):
             self.values[index] = struct.unpack("i", argument)[0]
             self.writes.append((index, self.values[index]))
         else:
+            for bounds, values in ((control.R_UW_TDP_MIN, (35, 35, 100)),
+                                   (control.R_UW_TDP_MAX, (95, 95, 215))):
+                if command in bounds:
+                    argument[:4] = struct.pack("i", values[bounds.index(command)])
+                    return 0
             index = control.R_UW_TDP.index(command)
             argument[:4] = struct.pack("i", self.values[index])
         return 0
@@ -584,7 +689,7 @@ class ModeTdpProfileTests(unittest.TestCase):
                              ("gaming", (80, 80, 215)),
                              ("turbo", (95, 95, 215))):
             with self.subTest(mode=mode):
-                self.values = [0, 0, 0]
+                self.values = [35, 35, 100]
                 self.writes = []
                 self.assertEqual(control.apply_mode_tdp(mode), values)
                 self.assertEqual(tuple(self.values), values)
@@ -594,9 +699,7 @@ class ModeTdpProfileTests(unittest.TestCase):
         def mismatched(_fd, command, argument, *_):
             if command in control.W_UW_TDP:
                 return 0
-            index = control.R_UW_TDP.index(command)
-            argument[:4] = struct.pack("i", 100 if index == 2 else 35)
-            return 0
+            return self.mode_ioctl(_fd, command, argument)
         with mock.patch.object(control.fcntl, "ioctl", side_effect=mismatched), \
                 self.assertRaisesRegex(RuntimeError, "TDP readback mismatch"):
             control.apply_mode_tdp("office")
@@ -614,15 +717,26 @@ class ModeTdpProfileTests(unittest.TestCase):
                     failed = True
                     raise OSError("second PL write failed")
                 self.values[index] = struct.unpack("i", argument)[0]
-            else:
-                index = control.R_UW_TDP.index(command)
-                argument[:4] = struct.pack("i", self.values[index])
-            return 0
+                return 0
+            return self.mode_ioctl(fd, command, argument)
 
         with mock.patch.object(control.fcntl, "ioctl", side_effect=fail_second_write), \
                 self.assertRaisesRegex(OSError, "second PL write failed"):
             control.apply_mode_tdp("turbo")
         self.assertEqual(self.values, [35, 35, 215])
+
+    def test_no_override_values_are_rejected_before_any_write(self):
+        self.values = [0, 0, 0]
+        with self.assertRaisesRegex(RuntimeError, "cannot be restored"):
+            control.apply_mode_tdp("turbo")
+        self.assertEqual(self.values, [0, 0, 0])
+        self.assertEqual(self.writes, [])
+
+    def test_unqualified_model_is_rejected_before_open(self):
+        self.supported.return_value = False
+        with self.assertRaisesRegex(RuntimeError, "qualified GM6BG0Q"):
+            control.apply_mode_tdp("turbo")
+        self.opened.assert_not_called()
 
     def test_unknown_mode_is_rejected_before_open(self):
         with mock.patch.object(control.os, "open") as opened, \
@@ -744,6 +858,15 @@ class TouchpadHelperTests(unittest.TestCase):
 
 
 class TouchpadHotkeyIndependenceTests(HotkeyStreamTests):
+    def test_missing_brightness_helper_does_not_stop_touchpad_hotkey(self):
+        payload = b"".join(struct.pack("qqHHi", 0, 0, 1, code, 1) for code in (228, 191))
+        self.run_pipe(payload, close_writer=True)
+        with mock.patch.object(control.shutil, "which", return_value=None), \
+                mock.patch.object(control, "toggle_touchpad") as toggle, \
+                self.assertRaisesRegex(RuntimeError, "disconnected"):
+            control.run_daemon()
+        toggle.assert_called_once_with()
+
     def test_mode_failure_without_tccd_keeps_subsequent_touchpad_key_working(self):
         payload = b"".join(struct.pack("qqHHi", 0, 0, 1, code, value)
                            for code, value in [(64, 1), (64, 0), (191, 1), (191, 0)])

@@ -1530,6 +1530,28 @@ class PassiveTemperatureTarget(unittest.TestCase):
         self.assertIsNone(self.controller.status()["desired_temperature_celsius"])
         self.assertFalse(self.host.path(POWER.XML).exists())
 
+    def test_pre_hysteresis_target_can_be_updated_or_cleared(self):
+        for action in ("set", "clear"):
+            with self.subTest(action=action):
+                self.controller.set_limit(55, target_celsius=90)
+                xml = self.host.path(POWER.XML)
+                legacy = xml.read_bytes().replace(b"<Hyst>3000</Hyst>", b"<Hyst>0</Hyst>")
+                xml.write_bytes(legacy)
+                state = self.state()
+                state["managed_hashes"][POWER.XML] = POWER.digest(legacy)
+                self.host.write(POWER.STATE, json.dumps(state))
+                self.assertTrue(self.controller.status()["holding_now"])
+                if action == "set":
+                    self.host.restart_failures = [True, False]
+                    with self.assertRaises(POWER.PowerError):
+                        self.controller.set_limit(35, target_celsius=90)
+                    self.assertEqual(xml.read_bytes(), legacy)
+                    self.controller.set_limit(35, target_celsius=90)
+                    self.assertIn(b"<Hyst>3000</Hyst>", xml.read_bytes())
+                else:
+                    self.assertTrue(self.controller.clear()["success"])
+                    self.assertFalse(xml.exists())
+
     def test_failed_restart_restores_previous_90_target_and_xml(self):
         self.controller.set_limit(55, target_celsius=90)
         previous = self.host.path(POWER.XML).read_bytes()

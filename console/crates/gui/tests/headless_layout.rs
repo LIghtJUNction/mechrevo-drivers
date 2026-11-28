@@ -122,19 +122,21 @@ fn fixture(case: &str) -> DesktopApp {
         ];
         controller.error = Some(error);
     }
-    controller.catalog = (0..3)
-        .map(|index| CatalogModel {
-            id: format!("fixture-{index}"),
-            name: format!("机械革命测试机型 {index} {long}"),
-            slug: format!("fixture-{long}-{index}"),
-            category: Some("游戏本".into()),
-            series: Some("旷世".into()),
-            entry_kind: "fixture-only".into(),
-            url: "https://example.invalid/fixture-only".into(),
-            evidence: vec![],
-            support_note: "仅测试布局，未核验型号兼容性。".into(),
-        })
-        .collect();
+    controller.set_catalog(
+        (0..3)
+            .map(|index| CatalogModel {
+                id: format!("fixture-{index}"),
+                name: format!("机械革命测试机型 {index} {long}"),
+                slug: format!("fixture-{long}-{index}"),
+                category: Some("游戏本".into()),
+                series: Some("旷世".into()),
+                entry_kind: "fixture-only".into(),
+                url: "https://example.invalid/fixture-only".into(),
+                evidence: vec![],
+                support_note: "仅测试布局，未核验型号兼容性。".into(),
+            })
+            .collect(),
+    );
     let mut preferences = Preferences::default();
     if case == "large_compact" {
         preferences.display_mode = DisplayMode::Compact;
@@ -220,6 +222,18 @@ fn oem_fixture() -> DesktopApp {
         .collect();
     app.select_section(Section::Controls);
     app
+}
+
+#[test]
+fn seeded_catalog_is_searchable() {
+    let mut app = fixture("representative");
+    assert_eq!(app.controller.matching_model_indices(" fixture-1 "), &[1]);
+    assert_eq!(app.controller.matching_models("旷世").len(), 3);
+    app.controller.set_catalog(Vec::new());
+    assert!(app
+        .controller
+        .matching_model_indices(" fixture-1 ")
+        .is_empty());
 }
 
 fn performance_fixture() -> DesktopApp {
@@ -345,7 +359,7 @@ fn complete_desktop_overview_keeps_daily_controls_on_the_first_screen() {
         "办公节能\n轻负载 · 节能优先",
         "游戏低噪\n游戏参数 · 较低风扇请求",
         "游戏平衡\n动态睿频 · 日常游戏",
-        "狂暴性能\n性能优先 · 允许空闲降频",
+        "狂暴性能\n性能优先 · 本机已保存的参数",
         "全速强冷\n全速风扇请求 · 快速散热",
     ];
     for theme in [Theme::Dark, Theme::Light] {

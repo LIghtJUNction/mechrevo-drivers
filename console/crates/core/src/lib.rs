@@ -9,7 +9,7 @@ pub mod oem;
 pub mod privilege;
 pub use brightness::{BrightnessApplyResult, BrightnessDevice, BrightnessPlan};
 pub use oem::{OemApplyResult, OemControl, OemControlKind, OemDomain, OemPlan, OemValue};
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 mod linux;
 pub mod registry;
 #[cfg(any(target_os = "windows", test))]

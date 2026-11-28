@@ -248,7 +248,8 @@ class ShippedFanDefaultsTests(unittest.TestCase):
                  (isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and
                   t.id == 'MECHREVO_PROFILES' for t in node.targets)) or
                  (isinstance(node, ast.FunctionDef) and node.name == 'sync_oem_profiles')]
-        self.ns = {'json': json, 'os': os, 'Path': Path, 'PROFILES_PATH': self.path}
+        self.ns = {'json': json, 'os': os, 'Path': Path, 'PROFILES_PATH': self.path,
+                   'gm6px0x_profile_supported': lambda: True}
         exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), 'exec'), self.ns)
         self.sync = self.ns['sync_oem_profiles']
 
@@ -325,22 +326,27 @@ class ShippedFanDefaultsTests(unittest.TestCase):
         self.sync()
         self.assertEqual(self.path.read_bytes(), before)
 
-    def test_stock_tuxedo_default_is_migrated_to_mechrevo_gaming(self):
+    def test_tuxedo_named_default_is_preserved_including_user_edits(self):
         stock = {
             'id': '__default_custom_profile__',
             'name': 'TUXEDO Defaults',
             'description': 'Edit profile to change behaviour',
-            'fan': {'minimumFanspeed': 0},
+            'fan': {'minimumFanspeed': 25},
         }
         self.path.write_text(json.dumps([stock]))
         self.sync()
         profiles = json.loads(self.path.read_bytes())
-        default = profiles[0]
-        self.assertEqual(default['id'], '__default_custom_profile__')
-        self.assertEqual(default['name'], '机械革命-游戏平衡模式 (Gaming)')
-        self.assertEqual(default['fan']['fanProfile'], 'Balanced')
-        self.assertEqual(default['fan']['minimumFanspeed'], 60)
-        self.assertEqual(default['cpu']['energyPerformancePreference'], 'balance_performance')
+        self.assertEqual(profiles[0], stock)
+        self.assertIn('mechrevo_gaming', {profile['id'] for profile in profiles})
+
+    def test_other_hardware_never_creates_or_rewrites_profiles(self):
+        self.ns['gm6px0x_profile_supported'] = lambda: False
+        self.assertFalse(self.sync())
+        self.assertFalse(self.path.exists())
+        prior = b'[{"id":"__default_custom_profile__","name":"TUXEDO Defaults"}]\n'
+        self.path.write_bytes(prior)
+        self.assertFalse(self.sync())
+        self.assertEqual(self.path.read_bytes(), prior)
 
     def test_user_named_default_is_preserved(self):
         custom = {

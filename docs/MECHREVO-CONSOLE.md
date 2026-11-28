@@ -31,9 +31,12 @@ GM6BG0Q 的实体模式键已经由 `tuxedo_keyboard` 驱动确认为 WMI `0xB0`
 并逐次回读 EC 模式字节；不调用 tccd 或 D-Bus。root 权限是必要的：
 `/dev/tuxedo_io` 为 `0600 root:root`，输入节点为 `0660 root:input`。
 
-每次切模式后还会按 Windows Control Center 5.17.49.19 的 `UserPofiles` 应用
+EC 模式和 TDP 预设仅用于匹配完整产品名、板号与 BIOS `N.1.19MRO15` 的 GM6BG0Q。
+切模式后按 Windows Control Center 5.17.49.19 的 `UserPofiles` 应用
 PL1/PL2/PL4：Office `35/35/215`、Gaming `80/80/215`、Turbo `95/95/215`，
-通过 `W_UW_TDP0/1/2` 写入并逐项回读。`TccOffset=5`、cTGP、Dynamic Boost 和
+通过 `W_UW_TDP0/1/2` 写入并逐项回读。写入前以驱动报告的范围检查原值和目标值。
+遇到驱动无法写回的原值（例如无覆盖状态下的 0）时，守护进程保留原功耗值、回滚档位。
+`TccOffset=5`、cTGP、Dynamic Boost 和
 安装包里的用户风扇表没有在本服务中写入；EC 模式字节仍负责 EC 自身的风扇策略。
 
 切换成功后还会同步 UEFI `UniWillVariable` 的 `PowerMode`，对应关系为

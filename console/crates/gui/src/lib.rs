@@ -214,7 +214,7 @@ pub struct Controller {
     in_flight: Option<InFlight>,
     next_id: u64,
     pub snapshot: Option<Snapshot>,
-    pub catalog: Vec<CatalogModel>,
+    catalog: Vec<CatalogModel>,
     catalog_search_keys: Vec<String>,
     cached_catalog_query: Option<String>,
     cached_catalog_indices: Vec<usize>,
@@ -672,7 +672,6 @@ impl Controller {
                     started: Instant::now(),
                     selection_revision: self.selection_revision,
                 });
-                self.error = None;
                 Ok(())
             }
             Err(mpsc::TrySendError::Full(_)) => Err(SubmitError::Busy),
@@ -694,18 +693,12 @@ impl Controller {
                     .in_flight
                     .as_ref()
                     .is_some_and(|job| job.selection_revision == self.selection_revision);
-                self.in_flight = None;
+                let kind = self.in_flight.take().map(|job| job.kind);
                 match response.reply {
                     Reply::Snapshot(snapshot, catalog) => {
                         self.snapshot = Some(snapshot);
                         if let Some(catalog) = catalog {
-                            self.catalog_search_keys = catalog
-                                .iter()
-                                .map(mechrevo_console_core::catalog_search_key)
-                                .collect();
-                            self.catalog = catalog;
-                            self.cached_catalog_query = None;
-                            self.cached_catalog_indices.clear();
+                            self.set_catalog(catalog);
                         }
                         self.last_refresh = Some(Instant::now());
                     }
@@ -760,7 +753,9 @@ impl Controller {
                             self.oem_write_uncertain = true;
                             self.invalidate_previews();
                         }
-                        self.error = Some(error);
+                        if kind != Some(JobKind::Refresh) || self.error.is_none() {
+                            self.error = Some(error);
+                        }
                     }
                 }
                 if let Some(snapshot) = &self.snapshot {
@@ -804,6 +799,17 @@ impl Controller {
                 "后台检测已退出；请关闭后重新打开控制台。",
             ));
         }
+    }
+
+    /// Replace the available models and invalidate the search results.
+    pub fn set_catalog(&mut self, catalog: Vec<CatalogModel>) {
+        self.catalog_search_keys = catalog
+            .iter()
+            .map(mechrevo_console_core::catalog_search_key)
+            .collect();
+        self.catalog = catalog;
+        self.cached_catalog_query = None;
+        self.cached_catalog_indices.clear();
     }
 
     pub fn matching_model_indices(&mut self, query: &str) -> &[usize] {
@@ -1120,6 +1126,9 @@ mod tests {
         assert_eq!(controller.error.as_ref().unwrap().code, "access_denied");
         assert!(controller.applied.is_none());
         assert!(controller.preview.is_none());
+        controller.refresh().unwrap();
+        finish(&mut controller);
+        assert_eq!(controller.error.as_ref().unwrap().code, "access_denied");
     }
 
     #[test]

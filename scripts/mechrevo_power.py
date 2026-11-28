@@ -721,9 +721,13 @@ class PowerController:
             if prior_cap is None:
                 expected_prior = {XML: None, DROPIN: None}
             elif type(prior_cap) is int and MIN_LIMIT_UW <= prior_cap <= state["initial_ceiling_uw"]:
-                expected_prior = {XML: digest(self.xml(prior_cap, state["preference"]["name"],
-                                                      pending.get("prior_target_celsius"), pending.get("prior_polling_seconds"), pending.get("prior_rapl_debounce_seconds"))),
-                                  DROPIN: digest(self.dropin(pending.get("prior_target_celsius")))}
+                prior_target = pending.get("prior_target_celsius")
+                hashes = self.managed_xml_hashes(prior_cap, state["preference"]["name"], prior_target,
+                                                pending.get("prior_polling_seconds"),
+                                                pending.get("prior_rapl_debounce_seconds"))
+                if prior[XML] not in hashes:
+                    raise PowerError("Previous file hashes do not match a managed configuration")
+                expected_prior = {XML: prior[XML], DROPIN: digest(self.dropin(prior_target))}
             else:
                 raise PowerError("Invalid previous managed cap in interrupted transaction")
             if prior != expected_prior:
@@ -734,10 +738,21 @@ class PowerController:
                 continue
             if digest(raw) not in (expected, prior.get(path)):
                 raise PowerError(f"Managed file changed; refusing overwrite: {path}")
-        expected_xml = self.xml(state["cap_uw"], state["preference"]["name"], state.get("target_celsius"), state.get("polling_seconds"), state.get("rapl_debounce_seconds"))
-        if (state["managed_hashes"][XML] != digest(expected_xml)
+        xml_hashes = self.managed_xml_hashes(state["cap_uw"], state["preference"]["name"],
+                                           state.get("target_celsius"), state.get("polling_seconds"),
+                                           state.get("rapl_debounce_seconds"))
+        if (state["managed_hashes"][XML] not in xml_hashes
                 or state["managed_hashes"][DROPIN] != digest(self.dropin(state.get("target_celsius")))):
             raise PowerError("Managed configuration does not match state")
+
+    def managed_xml_hashes(self, cap, preference, target, polling, debounce):
+        xml = self.xml(cap, preference, target, polling, debounce)
+        hashes = {digest(xml)}
+        if target is not None:
+            # Releases before c60aee5 generated the same XML with zero hysteresis.
+            current_hyst = f"<Hyst>{THERMAL_HYSTERESIS_MILLICELSIUS}</Hyst>".encode()
+            hashes.add(digest(xml.replace(current_hyst, b"<Hyst>0</Hyst>", 1)))
+        return hashes
 
     def configuration(self, state, *, require_running=True, disk_only=False,
                       allow_missing_managed=False):

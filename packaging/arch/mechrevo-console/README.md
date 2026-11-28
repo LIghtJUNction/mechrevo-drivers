@@ -74,8 +74,9 @@ sudo systemctl enable --now mechrevo-ec-hotkey.service
 EC-only 控制仍限于受支持的设备接口，模式参数和硬件验证范围见
 [性能档位说明](../../../docs/PERFORMANCE-PROFILES.md)。
 
-安装时仅迁移未修改的 TUXEDO 默认 profile，保留用户参数。五档 GUI 控制需要可信、
-有效的 tccd 配置。OEM 应用由受限 helper 执行类型化计划；活动会话使用
+安装保留 tccd 的现有配置。GM6PX0X 的 N.1.09MRO07 固件可用
+`sudo mechrevo-control sync-profiles` 补齐缺失档位并重载运行中的 tccd。
+五档 GUI 控制需要有效的 tccd 配置。OEM 应用由受限 helper 执行类型化计划；活动会话使用
 `auth_admin_keep`，非活动会话使用 `auth_admin`，`allow_any=no`。授权拒绝或 helper
 不可用会作为失败返回。GUI 本身以普通用户运行。
 

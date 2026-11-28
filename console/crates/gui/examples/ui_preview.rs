@@ -243,7 +243,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let snapshot = snapshot();
     let mut controller = Controller::new(PreviewBackend(snapshot.clone()))?;
     controller.snapshot = Some(snapshot);
-    controller.catalog = catalog();
+    controller.set_catalog(catalog());
     controller.last_refresh = Some(Instant::now());
     controller.select_brightness_device("fixture-panel");
     controller.select_oem_control(if section == Section::Controls {

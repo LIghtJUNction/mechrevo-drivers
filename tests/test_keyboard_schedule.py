@@ -32,7 +32,7 @@ class ScheduleTests(unittest.TestCase):
         self.clock.now.return_value.astimezone.return_value = datetime(2026, 11, 25, 10)
         self.stack.enter_context(redirect_stderr(io.StringIO()))
         self.schedule = c.KeyboardSchedule()
-        self.addCleanup(lambda: self.schedule.owner and self.schedule.owner.close())
+        self.addCleanup(lambda: self.schedule.release())
 
     def tick(self, hhmm, closed=False):
         hour, minute = map(int, hhmm.split(':'))
@@ -70,7 +70,7 @@ class ScheduleTests(unittest.TestCase):
 
     def test_restart_recomputes_instead_of_restoring(self):
         self.assertEqual(self.tick('22:00'), '1')
-        self.schedule.owner.close()
+        self.schedule.release()
         self.schedule = c.KeyboardSchedule(night_brightness=2)
         self.assertEqual(self.tick('10:00'), '0')
         self.assertEqual(self.tick('21:00', True), '0')
@@ -215,6 +215,59 @@ class ScheduleTests(unittest.TestCase):
                 self.assertEqual(calls, [mock.call(['omarchy-brightness-keyboard', action])])
                 self.assertEqual(self.schedule.override, value)
                 self.assert_level(value)
+
+    def test_firmware_brightness_notification_without_input_event(self):
+        import select
+
+        notification = self.led / 'brightness_hw_changed'
+        notification.write_text('3\n')  # An old hardware value before startup.
+        brightness = self.led / 'brightness'
+        self.set_clock('22:00')
+        pending = []
+        observed = []
+
+        def record():
+            observed.append((brightness.read_text().strip(), self.schedule.override))
+
+        def notify(value):
+            brightness.write_text(f'{value}\n')
+            notification.write_text(f'{value}\n')
+            pending.append((10, select.POLLPRI | select.POLLERR))
+
+        def firmware_off():
+            record()
+            notify(0)
+
+        def ordinary_write():
+            record()
+            brightness.write_text('4\n')
+
+        def firmware_on_with_lid_closed():
+            record()
+            self.lid.write_text('state: closed')
+            notify(3)
+
+        def reopen():
+            record()
+            self.lid.write_text('state: open')
+
+        with mock.patch.object(select, 'poll') as create_poller:
+            poller = create_poller.return_value
+
+            def poll_events(_timeout):
+                events = pending.copy()
+                pending.clear()
+                return events
+
+            poller.poll.side_effect = poll_events
+            calls = self.drive_daemon(self.schedule, True, [
+                firmware_off, ordinary_write, firmware_on_with_lid_closed, reopen,
+            ])
+            poller.register.assert_called_once()
+            self.assertEqual(poller.register.call_args.args[1], select.POLLPRI)
+        self.assertEqual(calls, [])
+        self.assertEqual(observed, [('1', None), ('0', 0), ('0', 0), ('0', None)])
+        self.assert_level(1)
 
     def test_fn_override_lid_and_day_boundaries(self):
         self.set_clock('23:59')

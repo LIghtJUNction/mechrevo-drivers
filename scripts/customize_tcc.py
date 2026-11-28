@@ -340,11 +340,11 @@ def apply_customizations(root_dir: Path) -> None:
     for js_file in zh_dir.glob("main-*.js"):
         content = js_file.read_text(encoding="utf-8")
         content = content.replace("TUXEDO Control Center", "机械革命电竞控制台")
-        content = content.replace("TUXEDO", "机械革命 MECHREVO")
         for src_str, dst_str in ZH_TRANSLATIONS.items():
-            # Match localized template strings
-            content = content.replace(f'"{src_str}"', f'"{dst_str}"')
-            content = content.replace(f"'{src_str}'", f"'{dst_str}'")
+            # These exact fan preset names are serialized settings keys.
+            if src_str not in {"Balanced", "Quiet", "Custom"}:
+                content = content.replace(f'"{src_str}"', f'"{dst_str}"')
+                content = content.replace(f"'{src_str}'", f"'{dst_str}'")
             content = content.replace(f">{src_str}<", f">{dst_str}<")
         js_file.write_text(content, encoding="utf-8")
 

@@ -365,6 +365,23 @@ class ThermalSystemAdapter(unittest.TestCase):
         self.assertTrue(all(r >> 30 == 2 for r in self.requests))
         self.assertEqual({p:p.read_bytes() for p in before},before)
 
+    def test_capture_uses_current_core_temperature_inputs(self):
+        self.system.open_sensors()
+        self.assertEqual(self.system.sample()["core_max_mc"], 81000)
+        core = "/sys/class/hwmon/hwmon42/temp7_input"
+        self.write(core, "99000")
+        self.assertEqual(self.system.sample()["core_max_mc"], 99000)
+        (self.root / core.lstrip("/")).unlink()
+        self.assertEqual(self.system.sample()["core_max_mc"], 81000)
+
+    def test_duplicate_rpm_source_added_during_capture_is_rejected(self):
+        self.rpm_fixture()
+        self.system.open_sensors()
+        self.assertTrue(self.system.sample()["fan_rpm"]["available"])
+        self.write("/sys/class/hwmon/hwmon99/name", "mechrevo_ec")
+        with self.assertRaisesRegex(THERMAL.ObservationError, "Ambiguous"):
+            self.system.sample()
+
     def assert_timed_adapter(self, with_msr, with_rpm=False):
         if with_rpm:
             self.rpm_fixture()

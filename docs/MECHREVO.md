@@ -49,7 +49,7 @@ DEBUG 任意地址 EC 写入不包含在这些同步保障中。
 无界 15X Pro `WUJIE Series-X5SP4NAG` 和蛟龙 16K `GM6BG0Q` 增加接电开机、USB 供电开关。
 蛟龙 16K 还要求完整产品名和 BIOS `N.1.19MRO15`，并接入只读 EC 温度/双风扇 RPM、
 三档模式（`0x0751` 的 `0xA0/0x00/0x10`）和按 OEM 控制台 profile 点收紧的
-TDP 范围（PL1/PL2 35–80 W，PL4 固定 100 W）。本机已验证 PL1 写入对 package
+TDP 范围（当前驱动允许 PL1/PL2 35–95 W、PL4 100–215 W）。本机已验证 PL1 写入对 package
 功耗的影响；PL2/PL4、风扇曲线迁移和睡眠恢复未闭环，详见[本机记录](hardware/GM6BG0Q.md)。
 寄存器及位定义经过公开 Uniwill 实现与 ACPI 反汇编核对，识别不修改开关值。
 

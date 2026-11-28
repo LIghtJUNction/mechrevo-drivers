@@ -22,6 +22,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import select
 import shutil
 import socket
 import struct
@@ -366,14 +367,26 @@ def call_tccd_dbus(method: str, signature: str = "", *args) -> str:
     return run_cmd(cmd)
 
 
+def read_tccd_json(method: str):
+    reply = json.loads(call_tccd_dbus(method))
+    if (not isinstance(reply, dict) or reply.get("type") != "s"
+            or not isinstance(reply.get("data"), list) or len(reply["data"]) != 1
+            or not isinstance(reply["data"][0], str)):
+        raise RuntimeError(f"tccd 返回了无效的 {method} 数据")
+    return json.loads(reply["data"][0])
+
+
 # ==============================================================================
 # 1. Operating Modes
 # ==============================================================================
 
-def sync_oem_profiles() -> None:
+def sync_oem_profiles() -> bool:
     """Append missing defaults; preserve existing profile choices and user fields."""
     import stat
     import tempfile
+
+    if not gm6px0x_profile_supported():
+        return False
 
     def snapshot():
         try:
@@ -428,30 +441,11 @@ def sync_oem_profiles() -> None:
     else:
         current_profiles = json.loads(original.decode("utf-8"), object_pairs_hook=unique_object,
                                       parse_constant=invalid_constant)
-    # TCC ships a root-owned ``__default_custom_profile__`` which is still
-    # named "TUXEDO Defaults" on an untouched installation.  Power-state
-    # switching always selects that ID, so merely appending Mechrevo profiles
-    # leaves the machine on the generic curve.  Migrate only that exact stock
-    # record to the qualified Gaming profile; any user edit is preserved.
-    migrated = False
-    gaming = next(record for record in MECHREVO_PROFILES if record["id"] == "mechrevo_gaming")
-    migrated_profiles = []
-    for record in current_profiles:
-        if (record.get("id") == "__default_custom_profile__"
-                and record.get("name") == "TUXEDO Defaults"
-                and record.get("description") == "Edit profile to change behaviour"):
-            replacement = json.loads(json.dumps(gaming))
-            replacement["id"] = "__default_custom_profile__"
-            migrated_profiles.append(replacement)
-            migrated = True
-        else:
-            migrated_profiles.append(record)
-    current_profiles = migrated_profiles
     existing_ids = profile_ids(current_profiles, PROFILES_PATH)
     profile_ids(MECHREVO_PROFILES, "built-in defaults")
     missing = [record for record in MECHREVO_PROFILES if record["id"] not in existing_ids]
-    if not missing and not migrated:
-        return  # No write, inode replacement, chmod, or mtime change for a complete store.
+    if not missing:
+        return False
 
     payload = (json.dumps(current_profiles + missing, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
     PROFILES_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -496,6 +490,30 @@ def sync_oem_profiles() -> None:
             temporary.unlink()
         except FileNotFoundError:
             pass
+    return True
+
+
+def reload_tccd_profiles() -> None:
+    """Ask the running daemon to reload profiles just committed to disk."""
+    try:
+        state = run_cmd(["systemctl", "show", "-p", "ActiveState", "--value", "tccd.service"])
+        if state in {"active", "reloading"}:
+            run_cmd(["systemctl", "kill", "--signal=HUP", "--kill-whom=main", "tccd.service"])
+            expected = {profile["id"] for profile in MECHREVO_PROFILES}
+            deadline = time.monotonic() + 5
+            while True:
+                profiles = read_tccd_json("GetCustomProfilesJSON")
+                if not isinstance(profiles, list):
+                    raise RuntimeError("tccd 返回了无效的自定义配置列表")
+                loaded = {profile["id"] for profile in profiles
+                          if isinstance(profile, dict) and isinstance(profile.get("id"), str)}
+                if expected <= loaded:
+                    break
+                if time.monotonic() >= deadline:
+                    raise RuntimeError(f"tccd 尚未载入配置: {', '.join(sorted(expected - loaded))}")
+                time.sleep(0.1)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise RuntimeError(f"配置已保存，tccd 重载失败: {exc}") from exc
 
 
 def send_notification(
@@ -639,13 +657,23 @@ def _dmi_text(name: str) -> str | None:
         return None
 
 
-def uefi_power_mode_supported() -> bool:
-    """Only touch NVRAM on the exact model whose layout was verified."""
+def gm6px0x_profile_supported() -> bool:
+    return (_dmi_text("sys_vendor") == "MECHREVO"
+            and _dmi_text("board_name") == "GM6PX0X"
+            and _dmi_text("product_name") == "Kuangshi16Pro Series GM6PX0X"
+            and _dmi_text("bios_version") == "N.1.09MRO07")
+
+
+def gm6bg0q_power_supported() -> bool:
+    """Identify the firmware qualified for the GM6BG0Q power presets."""
     return (_dmi_text("sys_vendor") == "MECHREVO"
             and _dmi_text("board_name") == "GM6BG0Q"
             and _dmi_text("product_name") == "Jiaolong16K Series GM6BG0Q"
-            and _dmi_text("bios_version") == "N.1.19MRO15"
-            and UEFI_POWER_MODE_EFIVAR.is_file())
+            and _dmi_text("bios_version") == "N.1.19MRO15")
+
+
+def uefi_power_mode_supported() -> bool:
+    return gm6bg0q_power_supported() and UEFI_POWER_MODE_EFIVAR.is_file()
 
 
 def _efivar_immutable(path: Path) -> bool:
@@ -685,11 +713,13 @@ EC_MODE_TDP = {
 }
 W_UW_TDP = (0x4008F015, 0x4008F016, 0x4008F017)
 R_UW_TDP = (0x8008EF18, 0x8008EF19, 0x8008EF1A)
+R_UW_TDP_MIN = (0x8008EF1B, 0x8008EF1C, 0x8008EF1D)
+R_UW_TDP_MAX = (0x8008EF1E, 0x8008EF1F, 0x8008EF20)
 
 
-def _read_tdp(fd: int) -> tuple[int, int, int]:
+def _read_tdp(fd: int, commands=R_UW_TDP) -> tuple[int, int, int]:
     values = []
-    for command in R_UW_TDP:
+    for command in commands:
         readback = bytearray(8)
         fcntl.ioctl(fd, command, readback, True)
         values.append(struct.unpack("i", readback[:4])[0])
@@ -709,18 +739,29 @@ def apply_mode_tdp(mode_key: str) -> tuple[int, int, int]:
     """
     if mode_key not in EC_MODE_TDP:
         raise ValueError(f"Unknown TDP mode key: {mode_key}")
+    if not gm6bg0q_power_supported():
+        raise RuntimeError("EC TDP presets require the qualified GM6BG0Q firmware")
     if not EC_CONTROL_DEVICE.exists():
         raise RuntimeError(f"Uniwill control device is unavailable: {EC_CONTROL_DEVICE}")
     values = EC_MODE_TDP[mode_key]
     fd = os.open(EC_CONTROL_DEVICE, os.O_RDWR)
     try:
         previous = _read_tdp(fd)
+        if previous == values:
+            return previous
+        minimum = _read_tdp(fd, R_UW_TDP_MIN)
+        maximum = _read_tdp(fd, R_UW_TDP_MAX)
+        limits = tuple(zip(minimum, maximum))
+        if any(not low <= saved <= high for saved, (low, high) in zip(previous, limits)):
+            raise RuntimeError(f"Current EC TDP limits cannot be restored: {previous}")
+        if any(not low <= requested <= high for requested, (low, high) in zip(values, limits)):
+            raise RuntimeError(f"Requested EC TDP limits are outside the driver range: {values}")
         try:
             _write_tdp(fd, values)
             actual = _read_tdp(fd)
             if actual != values:
                 raise RuntimeError(f"TDP readback mismatch: requested {values}, got {actual}")
-        except Exception:
+        except Exception as failure:
             try:
                 _write_tdp(fd, previous)
                 restored = _read_tdp(fd)
@@ -730,7 +771,7 @@ def apply_mode_tdp(mode_key: str) -> tuple[int, int, int]:
                     )
             except Exception as rollback:
                 raise RuntimeError(
-                    f"TDP profile failed and rollback failed: {rollback}"
+                    f"TDP profile failed: {failure}; rollback failed: {rollback}"
                 ) from rollback
             raise
     finally:
@@ -831,7 +872,8 @@ def sync_mode_led_from_profile(profile_id: str | None = None) -> str:
 
 def set_mode(mode_name: str, notify: bool = False) -> None:
     """Select a saved profile; do not claim fixed wattage or achieved fan RPM."""
-    sync_oem_profiles()
+    if sync_oem_profiles() is True:
+        reload_tccd_profiles()
     mapping = {
         "office": ("mechrevo_office", "办公节能模式 (Office)", "已应用保存的办公配置；实际功耗由独立温控决定"),
         "gaming": ("mechrevo_gaming", "游戏平衡模式 (Gaming)", "已应用保存的游戏配置；实际功耗由独立温控决定"),
@@ -901,6 +943,9 @@ def clock_minute(value: str) -> int:
     return hour * 60 + minute
 
 
+KEYBOARD_BRIGHTNESS_KEYS = {228: ("cycle", 0.2), 229: ("down", 0.1), 230: ("up", 0.1)}
+
+
 class KeyboardSchedule:
     """User-space policy; only the existing LED brightness ABI is written.
 
@@ -915,6 +960,8 @@ class KeyboardSchedule:
         self.night_start = night_start
         self.night_brightness = night_brightness
         self.owner = None
+        self.hardware_brightness = None
+        self.hardware_poll = None
         self.last_error = None
         self.override = None
         self.fn_pending = None
@@ -922,6 +969,9 @@ class KeyboardSchedule:
         self.night_period = None
 
     def release(self):
+        if self.hardware_brightness is not None:
+            self.hardware_brightness.close()
+            self.hardware_brightness = self.hardware_poll = None
         if self.owner is not None:
             self.owner.close()
             self.owner = None
@@ -959,9 +1009,32 @@ class KeyboardSchedule:
     def read_brightness(endpoint):
         endpoint.seek(0)
         value = endpoint.read(32).strip()
+        if isinstance(value, bytes):
+            value = value.decode("ascii")
         if value not in ("0", "1", "2", "3", "4"):
             raise RuntimeError("无效的键盘亮度回读")
         return int(value)
+
+    def read_hardware_brightness_change(self):
+        if self.hardware_brightness is None:
+            try:
+                self.hardware_brightness = (RGB_LEDS_DIR / "brightness_hw_changed").open(
+                    "rb", buffering=0)
+            except FileNotFoundError:
+                return None
+            # The first read arms sysfs polling and discards the value left
+            # from before we acquired ownership.
+            try:
+                self.read_brightness(self.hardware_brightness)
+            except OSError as exc:
+                if exc.errno != errno.ENODATA:
+                    raise
+            self.hardware_poll = select.poll()
+            self.hardware_poll.register(self.hardware_brightness, select.POLLPRI)
+            return None
+        if self.hardware_poll.poll(0):
+            return self.read_brightness(self.hardware_brightness)
+        return None
 
     def tick(self):
         if not self.enabled or not self.supported():
@@ -973,7 +1046,8 @@ class KeyboardSchedule:
             minute = now.hour * 60 + now.minute
             target = self.target(minute, closed)
             period = (now.date().toordinal() * 1440 + minute - self.night_start) // 1440
-            if target == 0 or period != self.night_period:
+            same_night = target != 0 and period == self.night_period
+            if not same_night:
                 self.override = self.fn_pending = None
             self.night_period = period if target else None
             maximum = int((RGB_LEDS_DIR / "max_brightness").read_text().strip())
@@ -993,9 +1067,13 @@ class KeyboardSchedule:
                         owner.close()
                         raise RuntimeError("另一个 mechrevo-control 已控制自动背光")
                     self.owner = owner
-                if target == 0:
-                    self.override = self.fn_pending = None
-                elif self.fn_pending is not None:
+                hardware_change = self.read_hardware_brightness_change()
+                if hardware_change is not None:
+                    current = self.read_brightness(endpoint)
+                    if same_night and current == hardware_change:
+                        self.override = current
+                        self.fn_pending = None
+                if target and self.fn_pending is not None:
                     previous, deadline = self.fn_pending
                     if time.monotonic() >= deadline:
                         self.fn_pending = None
@@ -1037,8 +1115,6 @@ def run_daemon(ec_only: bool = False, keyboard_schedule=None) -> None:
     is intended for the root system service, which can access the 0600 control
     device and the root:input event node.
     """
-    import select
-
     dev_paths = [
         Path("/dev/input/by-path/platform-tuxedo_keyboard-event"),
     ]
@@ -1082,7 +1158,8 @@ def run_daemon(ec_only: bool = False, keyboard_schedule=None) -> None:
         print(f"[*] 机械革命硬件热键守护进程已启动，监听设备: {target_dev}")
         for attempt in range(10):
             try:
-                sync_oem_profiles()
+                if sync_oem_profiles() is True:
+                    reload_tccd_profiles()
                 last_profile_id = sync_mode_led_from_profile()
                 break
             except Exception as exc:
@@ -1129,7 +1206,7 @@ def run_daemon(ec_only: bool = False, keyboard_schedule=None) -> None:
             if len(data) != event_size:
                 raise RuntimeError(f"Incomplete hotkey input event: expected {event_size} bytes, got {len(data)}")
             _, _, ev_type, ev_code, ev_value = struct.unpack(event_format, data)
-            if ev_type == 1 and ev_value == 1 and ev_code in (228, 229, 230):
+            if ev_type == 1 and ev_value == 1 and ev_code in KEYBOARD_BRIGHTNESS_KEYS:
                 keyboard_schedule.fn_event()
             keyboard_schedule.tick()
             # EV_KEY = 1, ev_value == 1 (key press)
@@ -1140,6 +1217,9 @@ def run_daemon(ec_only: bool = False, keyboard_schedule=None) -> None:
                     if now - last_mode_trigger >= 0.35:  # 350ms debounce
                         last_mode_trigger = now
                         if ec_only:
+                            if not gm6bg0q_power_supported():
+                                print("[!] EC 性能档位仅支持已验证的 GM6BG0Q 固件", file=sys.stderr)
+                                continue
                             previous_mode = read_hardware_mode()
                             mode = cycle_hardware_mode()
                             print(f"[*] 实体模式键 -> EC 模式 {mode}")
@@ -1187,7 +1267,10 @@ def run_daemon(ec_only: bool = False, keyboard_schedule=None) -> None:
                     if now - last_fn_trigger >= 0.35:
                         last_fn_trigger = now
                         print("[*] 捕捉到 Fn+Esc (Fn 模式锁) 物理组合键触发！执行切换...")
-                        toggle_fn_lock(notify=True)
+                        try:
+                            toggle_fn_lock(notify=True)
+                        except (RuntimeError, OSError, ValueError) as exc:
+                            print(f"[!] Fn 锁切换失败: {exc}", file=sys.stderr)
 
                 # 3. Touchpad toggle key (KEY_F21 = 191)
                 elif ev_code == 191:
@@ -1199,28 +1282,16 @@ def run_daemon(ec_only: bool = False, keyboard_schedule=None) -> None:
                         except (RuntimeError, OSError) as exc:
                             print(f"[!] 触摸板切换失败: {exc}", file=sys.stderr)
 
-                # 4. Keyboard backlight keys (KEY_KBDILLUMTOGGLE = 228, KEY_KBDILLUMDOWN = 229, KEY_KBDILLUMUP = 230)
-                elif ev_code == 228:
-                    if now - last_kbl_trigger >= 0.2:
+                elif ev_code in KEYBOARD_BRIGHTNESS_KEYS:
+                    action, debounce = KEYBOARD_BRIGHTNESS_KEYS[ev_code]
+                    if now - last_kbl_trigger >= debounce:
                         last_kbl_trigger = now
-                        if shutil.which("omarchy-brightness-keyboard"):
-                            run_cmd(["omarchy-brightness-keyboard", "cycle"])
-                        else:
-                            raise RuntimeError("找不到 omarchy-brightness-keyboard")
-                elif ev_code == 229:
-                    if now - last_kbl_trigger >= 0.1:
-                        last_kbl_trigger = now
-                        if shutil.which("omarchy-brightness-keyboard"):
-                            run_cmd(["omarchy-brightness-keyboard", "down"])
-                        else:
-                            raise RuntimeError("找不到 omarchy-brightness-keyboard")
-                elif ev_code == 230:
-                    if now - last_kbl_trigger >= 0.1:
-                        last_kbl_trigger = now
-                        if shutil.which("omarchy-brightness-keyboard"):
-                            run_cmd(["omarchy-brightness-keyboard", "up"])
-                        else:
-                            raise RuntimeError("找不到 omarchy-brightness-keyboard")
+                        try:
+                            if not shutil.which("omarchy-brightness-keyboard"):
+                                raise RuntimeError("找不到 omarchy-brightness-keyboard")
+                            run_cmd(["omarchy-brightness-keyboard", action])
+                        except (RuntimeError, OSError) as exc:
+                            print(f"[!] 键盘背光调整失败: {exc}", file=sys.stderr)
 
 
 # ==============================================================================
@@ -1230,8 +1301,11 @@ def run_daemon(ec_only: bool = False, keyboard_schedule=None) -> None:
 def set_fan(action: str) -> None:
     """Control cooling fans (auto, boost, quiet)."""
     if action == "boost":
+        settings = read_tccd_json("GetSettingsJSON")
+        if not isinstance(settings, dict) or settings.get("fanControlEnabled") is not True:
+            raise RuntimeError("tccd 风扇控制未启用，无法请求强冷")
         set_mode("boost")
-        print("[✓] 机械革命一键强冷 (Fan Boost) 已激活：双风扇已拉至 100% 满速强冷！")
+        print("[✓] 已选择强冷配置，实际风扇转速以传感器回读为准。")
     elif action == "auto":
         set_mode("gaming")
         print("[✓] 已恢复机械革命游戏智能温控自动模式。")
@@ -1365,6 +1439,10 @@ def get_fn_lock() -> bool:
     return value == "1"
 
 
+def fn_lock_mode(enabled: bool) -> str:
+    return "多媒体快捷键优先" if enabled else "标准功能键优先 (F1-F12)"
+
+
 def set_fn_lock(enabled: bool, notify: bool = True) -> None:
     """Enable or disable Fn Lock."""
     if not FN_LOCK_PATH.exists():
@@ -1372,6 +1450,10 @@ def set_fn_lock(enabled: bool, notify: bool = True) -> None:
     val_str = "1" if enabled else "0"
     try:
         FN_LOCK_PATH.write_text(val_str)
+    except PermissionError as exc:
+        if os.geteuid() == 0:
+            raise RuntimeError(f"写入 Fn lock 失败: {exc}") from exc
+        run_cmd(["/usr/bin/mechrevo-console", "oem", "set", "fn-lock", "on" if enabled else "off"])
     except OSError as exc:
         raise RuntimeError(f"写入 Fn lock 失败: {exc}") from exc
     actual = FN_LOCK_PATH.read_text().strip()
@@ -1379,7 +1461,7 @@ def set_fn_lock(enabled: bool, notify: bool = True) -> None:
         raise RuntimeError(f"Fn lock 回读不匹配: requested {val_str}, got {actual!r}")
 
     # 1 = Multimedia priority, 0 = Standard F1-F12 priority
-    mode_name = "多媒体快捷键优先" if enabled else "标准功能键优先 (F1-F12)"
+    mode_name = fn_lock_mode(enabled)
     desc = "直接按 F1-F12 调节音量/亮度/触控板，按 Fn+Fx 触发标准功能键" if enabled else "直接按 F1-F12 触发标准功能键，按 Fn+Fx 调节多媒体"
     if shutil.which("omarchy-osd"):
         run_cmd(["omarchy-osd", "-i", "keyboard", "-m", f"Fn 锁定: {'已开启 (多媒体)' if enabled else '已关闭 (F1-F12)'}"])
@@ -1475,25 +1557,31 @@ def set_rgb(color_hex: str, brightness: int | None = None) -> None:
 
     if not multi_intensity_path.exists():
         raise RuntimeError(f"键盘 RGB 接口不可用: {multi_intensity_path}")
+    if brightness is not None:
+        maximum = int((RGB_LEDS_DIR / "max_brightness").read_text().strip())
+        if not brightness_path.exists():
+            raise RuntimeError(f"键盘亮度接口不可用: {brightness_path}")
+        if not 0 <= brightness <= maximum:
+            raise ValueError(f"键盘亮度必须在 0–{maximum} 范围内")
     multi_intensity_path.write_text(f"{r} {g} {b}\n")
     actual_color = multi_intensity_path.read_text().strip()
     if actual_color != f"{r} {g} {b}":
         raise RuntimeError(f"键盘 RGB 回读不匹配: requested {r} {g} {b}, got {actual_color!r}")
 
     if brightness is not None:
-        if not brightness_path.exists():
-            raise RuntimeError(f"键盘亮度接口不可用: {brightness_path}")
-        b_val = max(0, min(3, int(brightness)))
-        brightness_path.write_text(f"{b_val}\n")
+        brightness_path.write_text(f"{brightness}\n")
         actual_brightness = brightness_path.read_text().strip()
-        if actual_brightness != str(b_val):
-            raise RuntimeError(f"键盘亮度回读不匹配: requested {b_val}, got {actual_brightness!r}")
+        if actual_brightness != str(brightness):
+            raise RuntimeError(f"键盘亮度回读不匹配: requested {brightness}, got {actual_brightness!r}")
 
-    print(f"[✓] 机械革命单区 RGB 灯效已更新: RGB({r}, {g}, {b})" + (f", 亮度: {brightness}/3" if brightness is not None else ""))
+    print(f"[✓] 机械革命单区 RGB 灯效已更新: RGB({r}, {g}, {b})"
+          + (f", 亮度: {brightness}/{maximum}" if brightness is not None else ""))
 
 
 def apply_display_color(temp_k: int | None = None, gamma: float | None = None, is_identity: bool = False) -> None:
     """Apply screen color calibration safely (avoiding NVIDIA CTM grey screen)."""
+    if temp_k not in (None, 6500):
+        raise RuntimeError(f"当前 X11 后端无法设置 {temp_k} K 色温")
     # X11 via xrandr
     if not os.environ.get("DISPLAY"):
         raise RuntimeError("屏幕色彩设置需要 X11 DISPLAY")
@@ -1616,21 +1704,29 @@ def read_hwmon_sensors() -> dict:
 
 def show_dashboard() -> None:
     """Display modern Mechrevo Gaming Center status card."""
-    sensors = read_hwmon_sensors()
-    mode = get_current_mode()
-    win_lock = "已锁定 (防误触)" if get_win_lock() else "未锁定 (正常)"
-    try:
-        touchpad = touchpad_summary(touchpad_action("status"))
-    except RuntimeError as exc:
-        touchpad = f"不可用：{exc}"
-    fn_lock = "F1-F12 优先" if get_fn_lock() else "多媒体快捷键优先"
-    battery = {
+    def optional(read):
+        try:
+            return read()
+        except (OSError, RuntimeError, ValueError) as exc:
+            return f"不可用：{exc}"
+
+    battery_labels = {
         "high_capacity": "100% 高容量模式",
         "balanced": "80% 平衡保养模式",
         "stationary": "60% 长寿保护模式",
-    }.get(get_battery_profile(), get_battery_profile())
+    }
 
-    color_mode = get_screen_color_mode()
+    def battery_status():
+        profile = get_battery_profile()
+        return battery_labels.get(profile, profile)
+
+    sensors = read_hwmon_sensors()
+    mode = optional(get_current_mode)
+    win_lock = optional(lambda: "已锁定 (防误触)" if get_win_lock() else "未锁定 (正常)")
+    touchpad = optional(lambda: touchpad_summary(touchpad_action("status")))
+    fn_lock = optional(lambda: fn_lock_mode(get_fn_lock()))
+    battery = optional(battery_status)
+    color_mode = optional(get_screen_color_mode)
 
     card = f"""
 ===================================================================
@@ -1657,7 +1753,7 @@ def show_dashboard() -> None:
   一键强冷:  mechrevo-control fan boost (恢复: fan auto)
   防误触锁:  mechrevo-control win-lock [on|off|toggle]
   触控板锁:  mechrevo-control touchpad [on|off|toggle]
-  背光调节:  mechrevo-control rgb [cyan|red|blue|#HEX] [0-3]
+  背光调节:  mechrevo-control rgb [cyan|red|blue|#HEX] [亮度]
 ===================================================================
 """
     print(card)
@@ -1716,13 +1812,13 @@ def main() -> int:
     # rgb
     p_rgb = subparsers.add_parser("rgb", help="键盘 RGB 背光与亮度调节")
     p_rgb.add_argument("color", help="RGB 十六进制颜色代码或预设名称 (red, cyan, blue, etc.)")
-    p_rgb.add_argument("brightness", nargs="?", type=int, choices=[0, 1, 2, 3], help="背光亮度 (0-3)")
+    p_rgb.add_argument("brightness", nargs="?", type=int, help="背光亮度 (0 到设备最大值)")
 
     # status / dashboard
     subparsers.add_parser("status", help="查看电竞控制台系统仪表盘")
 
     # sync
-    subparsers.add_parser("sync-profiles", help="向控制中心注入机械革命原厂 Profiles")
+    subparsers.add_parser("sync-profiles", help="为已验证机型补齐缺失的控制中心配置")
 
     args = parser.parse_args()
 
@@ -1783,8 +1879,7 @@ def main() -> int:
             elif args.action == "toggle":
                 toggle_fn_lock(notify=True)
             else:
-                mode = "多媒体快捷键优先" if get_fn_lock() else "标准功能键优先 (F1-F12)"
-                print(f"Fn 键模式: {mode}")
+                print(f"Fn 键模式: {fn_lock_mode(get_fn_lock())}")
         elif args.command == "battery":
             if args.profile:
                 set_battery_profile(args.profile)
@@ -1793,8 +1888,9 @@ def main() -> int:
         elif args.command == "rgb":
             set_rgb(args.color, args.brightness)
         elif args.command == "sync-profiles":
-            sync_oem_profiles()
-            print("[✓] 机械革命原厂 Profiles 已成功注入 /etc/tcc/profiles")
+            if sync_oem_profiles():
+                reload_tccd_profiles()
+                print("[✓] 已补齐控制中心配置")
         return 0
     except Exception as e:
         print(f"错误: {e}", file=sys.stderr)

@@ -194,7 +194,10 @@ class VerificationTests(unittest.TestCase):
                 "test_driver_quality_runtime.py", "test_platform_driver_quality.py",
                 "test_peripheral_driver_failures.py", "test_uniwill_verifier_existing.py",
             ),
-            "console": ("test_mechrevo_touchpad.py", "test_console_verifier_existing.py"),
+            "console": (
+                "test_keyboard_schedule.py", "test_mechrevo_touchpad.py",
+                "test_console_verifier_existing.py",
+            ),
         }
         files = {name for names in expected.values() for name in names}
         files.add("test_power_verifier_outside.py")

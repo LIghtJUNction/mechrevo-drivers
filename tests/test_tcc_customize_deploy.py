@@ -82,6 +82,20 @@ class CustomizeDeploymentTests(unittest.TestCase):
         self.assertEqual(self.target.read_bytes(), self.original)
         self.assertFalse(self.backup.exists())
 
+    def test_localization_preserves_fan_preset_keys_and_vendor_identity(self):
+        source = self.directory / "bundle"
+        en = source / self.frontend / "en"
+        en.mkdir(parents=True)
+        (en / "main-fixture.js").write_text(
+            """const settings = { fanProfiles: ["Balanced", 'Quiet', "Custom"], vendor: "TUXEDO" };
+const label = "Dashboard"; const visible = "<span>Balanced</span>";"""
+        )
+        TCC.apply_customizations(source)
+        localized = (source / self.frontend / "zh/main-fixture.js").read_text()
+        self.assertIn('["Balanced", \'Quiet\', "Custom"], vendor: "TUXEDO"', localized)
+        self.assertIn("仪表盘", localized)
+        self.assertIn("<span>平衡标准模式</span>", localized)
+
     def test_deploy_reads_electron_header_padding_without_shifting_member_bytes(self):
         import json
         import struct

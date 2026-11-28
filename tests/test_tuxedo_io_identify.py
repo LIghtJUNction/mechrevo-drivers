@@ -29,8 +29,8 @@ class TuxedoIoIdentify(unittest.TestCase):
         parent.mkdir(parents=True, exist_ok=True)
         cls.temp = tempfile.TemporaryDirectory(prefix="io-identify-", dir=parent)
         cls.addClassCleanup(cls.temp.cleanup)
-        io = Path(os.environ.get("UNIWILL_IO_SOURCE_ROOT", ROOT) /
-                  "src/tuxedo_io/tuxedo_io.c").read_text()
+        source = Path(os.environ.get("UNIWILL_IO_SOURCE_ROOT", ROOT))
+        io = (source / "src/tuxedo_io/tuxedo_io.c").read_text()
         pieces = [function(io, name) for name in
                   ("uw_identify_locked", "uniwill_identify",
                    "uw_ensure_identified")]

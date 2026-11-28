@@ -975,7 +975,7 @@ impl DesktopApp {
         });
     }
 
-    fn feedback(&self, ui: &mut egui::Ui) {
+    fn feedback(&mut self, ui: &mut egui::Ui) {
         let colors = appearance::palette(ui);
         if self.pending_close {
             appearance::banner(
@@ -1016,6 +1016,7 @@ impl DesktopApp {
         }
         if let Some(error) = &self.controller.error {
             ui.add_space(6.0);
+            let mut dismissed = false;
             appearance::banner(ui, colors.panel, colors.error.gamma_multiply(0.75), |ui| {
                 ui.label(
                     RichText::new(format!("操作未确认 · {}", error.message))
@@ -1031,7 +1032,11 @@ impl DesktopApp {
                         error.code
                     ));
                 });
+                dismissed = ui.button("关闭错误提示").clicked();
             });
+            if dismissed {
+                self.controller.error = None;
+            }
             ui.add_space(6.0);
         }
         if let Some(applied) = &self.controller.applied {
