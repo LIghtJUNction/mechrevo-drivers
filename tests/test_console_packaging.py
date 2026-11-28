@@ -22,9 +22,11 @@ REQUIRED_SOURCE = (
     "console/crates/core/src/privilege.rs",
     "console/crates/gui/src/main.rs",
     "console/resources/org.mechrevo.console.oem.policy",
+    "console/resources/org.mechrevo.mode-led.policy",
     "console/resources/org.mechrevo.touchpad.policy",
     "console/resources/99-mechrevo-touchpad.rules",
     "scripts/mechrevo_control.py",
+    "scripts/mechrevo_mode_led.py",
     "scripts/mechrevo-gaming-hotkey.service",
     "scripts/mechrevo-ec-hotkey.service",
     "scripts/mechrevo-touchpad-sleep",
@@ -59,6 +61,8 @@ class ConsolePackaging(unittest.TestCase):
         for action, helper, inactive, active in (
                 ("org.mechrevo.console.oem", "/usr/lib/mechrevo-console/oem-helper",
                  "auth_admin", "auth_admin_keep"),
+                ("org.mechrevo.mode-led", "/usr/lib/mechrevo-control/mode-led-helper",
+                 "no", "yes"),
                 ("org.mechrevo.touchpad", "/usr/lib/mechrevo-control/touchpad-helper",
                  "no", "yes")):
             (self.source / f"console/resources/{action}.policy").write_text(
@@ -204,6 +208,10 @@ class ConsolePackaging(unittest.TestCase):
         result = self.run_phase("package")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         expected = (
+            ("scripts/mechrevo_mode_led.py",
+             "usr/lib/mechrevo-control/mode-led-helper", 0o755),
+            ("console/resources/org.mechrevo.mode-led.policy",
+             "usr/share/polkit-1/actions/org.mechrevo.mode-led.policy", 0o644),
             ("scripts/mechrevo_touchpad.py",
              "usr/lib/mechrevo-control/touchpad-helper", 0o755),
             ("console/resources/org.mechrevo.touchpad.policy",
@@ -238,7 +246,7 @@ class ConsolePackaging(unittest.TestCase):
         helper.symlink_to("mechrevo_control.py")
         result = self.run_phase("package")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Required regular touchpad source missing", result.stderr)
+        self.assertIn("Required regular helper source missing", result.stderr)
         self.assertFalse((self.pkgdir / "usr/lib/mechrevo-control/touchpad-helper").exists())
 
     @unittest.skipUnless(shutil.which("xmllint") and shutil.which("desktop-file-validate"),
@@ -260,6 +268,20 @@ class ConsolePackaging(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("Touchpad policy", result.stderr)
         policy.write_text(original)
+
+    @unittest.skipUnless(shutil.which("xmllint") and shutil.which("desktop-file-validate"),
+                         "XML and desktop validators are required")
+    def test_mode_led_policy_rejects_inactive_access_or_other_executable(self):
+        policy = self.source / "console/resources/org.mechrevo.mode-led.policy"
+        original = policy.read_text()
+        for old, new in (
+                ("<allow_inactive>no</allow_inactive>", "<allow_inactive>yes</allow_inactive>"),
+                ("/usr/lib/mechrevo-control/mode-led-helper", "/usr/bin/mechrevo-control")):
+            with self.subTest(changed=old):
+                policy.write_text(original.replace(old, new))
+                result = self.run_phase("check")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Mode LED policy", result.stderr)
 
 
 if __name__ == "__main__":

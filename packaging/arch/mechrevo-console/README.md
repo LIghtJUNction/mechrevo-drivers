@@ -3,8 +3,8 @@
 `mechrevo-console` 提供 Rust CLI、原生 GUI、OEM helper 和 `mechrevo-control`
 桥接工具。控制台与 DKMS 包独立安装；内核驱动更新、已加载模块和控制台版本分别管理。
 
-当前配方固定源码 `97e66567bc779d37eb032f0e29a37fa9973658e6`，版本为
-`0.1.0.r1553.g97e6656-1`。固定提交保证每次构建使用同一份源码，工作区改动不进入包。
+当前配方固定源码 `d5f44c0c85d2e451b1e7d04f5f0808ec4c2ed424`，版本为
+`0.1.0.r1569.gd5f44c0-1`。固定提交保证每次构建使用同一份源码，工作区改动不进入包。
 [公开发布记录](https://github.com/LIghtJUNction/mechrevo-drivers/releases)与本机安装验收分别记录。
 
 ## 构建与安装
@@ -17,8 +17,8 @@ Arch Linux 需要 Git、Rust、pkgconf、desktop-file-utils 和 libxml2；最低
 
 ```sh
 makepkg -s
-pacman -Qlp ./mechrevo-console-0.1.0.r1553.g97e6656-1-x86_64.pkg.tar.zst
-sudo pacman -U ./mechrevo-console-0.1.0.r1553.g97e6656-1-x86_64.pkg.tar.zst
+pacman -Qlp ./mechrevo-console-0.1.0.r1569.gd5f44c0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./mechrevo-console-0.1.0.r1569.gd5f44c0-1-x86_64.pkg.tar.zst
 mechrevo-console --version
 mechrevo-console status --json
 mechrevo-control touchpad status
@@ -71,6 +71,8 @@ sudo systemctl enable --now mechrevo-ec-hotkey.service
 ```
 
 用户服务在 tccd 不可用时仍可处理触摸板热键。安装包不自动启用这两个常驻服务。
+受限性能灯同步助手随包安装，适用于已验证的 GM6PX0X 固件。活动本机会话可用
+助手同步当前 tccd 档位，直接写入被拒绝时也能工作。
 EC-only 控制仍限于受支持的设备接口，模式参数和硬件验证范围见
 [性能档位说明](../../../docs/PERFORMANCE-PROFILES.md)。
 
