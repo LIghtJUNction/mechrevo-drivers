@@ -18,6 +18,17 @@ mechrevo-console oem set mechrevo-performance-profile mechrevo_turbo --dry-run
 
 候选 root 事务完成五档真实切换并逐档回读 tccd ID 和 CPU policy0：办公为 `balance_power`、0.8–3.2 GHz；游戏、低噪和强冷为 `balance_performance`、0.8–4.9 GHz；狂暴为 `performance`、0.8–4.9 GHz，结束恢复狂暴。这是配置及频率边界回读，不是持续运行频率、固定瓦数、灯光、实际 RPM、噪声或游戏帧率验收；普通用户认证弹窗与 Windows 硬件也不在本次证明范围内。打包固定提交与本地安装状态见 [Arch 配方](../packaging/arch/mechrevo-console/README.md)，不表示 AUR 发布。
 
+### 用户服务同步机身性能灯
+
+`mechrevo-gaming-hotkey.service` 和 `mechrevo-control mode` 在写入
+`/dev/tuxedo_io` 被权限拒绝时，通过 polkit 调用 `mode-led-helper`。默认策略只
+允许本机活动会话执行此操作。助手在 GM6PX0X、BIOS `N.1.09MRO07` 上从 root
+运行的 tccd 读取当前档位，用已有映射写入 EC 模式字节并回读。助手入口没有档位、
+模式字节或路径参数，设备节点权限由现有系统配置管理。
+
+只有模式字节和 tccd 档位都核对成功，用户服务才记下本次同步。权限失败、档位在
+同步期间变化或回读失配会留下错误并允许后续重试。实际灯光仍需观察机身指示灯。
+
 ## 无 tccd 的 EC-only 模式键（2026-11-07）
 
 GM6BG0Q 的实体模式键已经由 `tuxedo_keyboard` 驱动确认为 WMI `0xB0`，驱动会合成

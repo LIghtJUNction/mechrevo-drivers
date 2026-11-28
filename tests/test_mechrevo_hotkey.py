@@ -199,6 +199,24 @@ class ControlFailureTests(unittest.TestCase):
             control.set_hardware_mode_led("gaming")
         close.assert_called_once_with(7)
 
+    def test_root_only_mode_device_uses_fixed_sync_helper(self):
+        with mock.patch.object(control.os, "open", side_effect=PermissionError(errno.EACCES, "root-only")), \
+                mock.patch.object(control.os, "geteuid", return_value=1000), \
+                mock.patch.object(Path, "is_file", return_value=True), \
+                mock.patch.object(control, "run_cmd", return_value="mechrevo_turbo") as command:
+            self.assertEqual(control.sync_mode_led_from_profile("mechrevo_turbo"), "mechrevo_turbo")
+        command.assert_called_once_with([
+            "/usr/bin/pkexec", "--disable-internal-agent", "/usr/lib/mechrevo-control/mode-led-helper",
+        ])
+
+    def test_helper_readback_of_another_profile_is_not_cached_as_success(self):
+        with mock.patch.object(control.os, "open", side_effect=PermissionError(errno.EACCES, "root-only")), \
+                mock.patch.object(control.os, "geteuid", return_value=1000), \
+                mock.patch.object(Path, "is_file", return_value=True), \
+                mock.patch.object(control, "run_cmd", return_value="mechrevo_office"), \
+                self.assertRaisesRegex(RuntimeError, "档位已变化"):
+            control.sync_mode_led_from_profile("mechrevo_turbo")
+
     def test_gaming_quiet_uses_the_gaming_hardware_mode_request(self):
         def ioctl(_fd, command, argument, *_):
             if command == 0x8008EF14:
@@ -326,7 +344,22 @@ class ConfirmedProfileTests(unittest.TestCase):
         self.led.side_effect = lambda mode: events.append("led:" + mode)
         control.set_mode("gaming-quiet", notify=True)
         self.bus.assert_called_once_with("SetTempProfileById", "s", "mechrevo_gaming_quiet")
-        self.assertEqual(events, ["mechrevo_gaming", "mechrevo_gaming_quiet", "led:gaming-quiet"])
+        self.assertEqual(events, ["mechrevo_gaming", "mechrevo_gaming_quiet", "led:gaming"])
+        self.notify.assert_called_once()
+        self.assertIn("[✓]", self.output.getvalue())
+
+    def test_confirmed_cli_profile_uses_the_same_authorized_fallback(self):
+        self.led.side_effect = PermissionError(errno.EACCES, "root-only")
+        with mock.patch.object(control.os, "geteuid", return_value=1000), \
+                mock.patch.object(Path, "is_file", return_value=True), \
+                mock.patch.object(control, "run_cmd", side_effect=RuntimeError("authorization denied")) as helper:
+            with self.assertRaisesRegex(RuntimeError, "authorization denied"):
+                control.set_mode("gaming-quiet", notify=True)
+            self.notify.assert_not_called()
+            self.assertNotIn("[✓]", self.output.getvalue())
+            helper.side_effect = None
+            helper.return_value = "mechrevo_gaming_quiet"
+            control.set_mode("gaming-quiet", notify=True)
         self.notify.assert_called_once()
         self.assertIn("[✓]", self.output.getvalue())
 

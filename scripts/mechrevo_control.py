@@ -69,6 +69,7 @@ FN_LOCK_PATH = Path("/sys/devices/platform/tuxedo_keyboard/fn_lock")
 BATTERY_PROFILE_PATH = Path("/sys/devices/platform/tuxedo_keyboard/charging_profile/charging_profile")
 RGB_LEDS_DIR = Path("/sys/class/leds/rgb:kbd_backlight")
 TOUCHPAD_HELPER = Path("/usr/lib/mechrevo-control/touchpad-helper")
+MODE_LED_HELPER = Path("/usr/lib/mechrevo-control/mode-led-helper")
 
 # Local cooling defaults: keep at least 60% in normal modes. This floor was
 # exercised on GM6PX0X; it is a control request, not a guaranteed RPM or OEM curve.
@@ -550,6 +551,10 @@ def get_current_mode_info() -> tuple[str, str]:
             raise RuntimeError(f"tccd returned invalid profile payload: {exc}") from exc
     else:
         profile_data = raw_inner
+    return active_profile_info(profile_data)
+
+
+def active_profile_info(profile_data) -> tuple[str, str]:
     if not isinstance(profile_data, dict):
         raise RuntimeError("tccd returned a non-object active profile")
     name = profile_data.get("name")
@@ -578,15 +583,27 @@ W_UW_MODE = 0x4008f012
 R_UW_MODE = 0x8008ef14
 
 
+def read_mode_byte(fd: int) -> int:
+    readback = bytearray(8)
+    fcntl.ioctl(fd, R_UW_MODE, readback, True)
+    return struct.unpack("i", readback[:4])[0] & 0xff
+
+
+def write_mode_byte(fd: int, value: int) -> int:
+    fcntl.ioctl(fd, W_UW_MODE, struct.pack("i", value))
+    actual = read_mode_byte(fd)
+    if actual != value:
+        raise RuntimeError(f"EC mode readback mismatch: requested 0x{value:02x}, got 0x{actual:02x}")
+    return actual
+
+
 def read_hardware_mode() -> int:
     """Read the EC mode byte through tuxedo_io."""
     if not EC_CONTROL_DEVICE.exists():
         raise RuntimeError(f"Uniwill control device is unavailable: {EC_CONTROL_DEVICE}")
     fd = os.open(EC_CONTROL_DEVICE, os.O_RDWR)
     try:
-        readback = bytearray(8)
-        fcntl.ioctl(fd, R_UW_MODE, readback, True)
-        return struct.unpack("i", readback[:4])[0] & 0xff
+        return read_mode_byte(fd)
     finally:
         os.close(fd)
 
@@ -595,18 +612,11 @@ def write_hardware_mode(value: int) -> int:
     """Request an EC mode byte and verify the readback."""
     if not EC_CONTROL_DEVICE.exists():
         raise RuntimeError(f"Uniwill control device is unavailable: {EC_CONTROL_DEVICE}")
-    value &= 0xff
     fd = os.open(EC_CONTROL_DEVICE, os.O_RDWR)
     try:
-        fcntl.ioctl(fd, W_UW_MODE, struct.pack("i", value))
-        readback = bytearray(8)
-        fcntl.ioctl(fd, R_UW_MODE, readback, True)
-        actual = struct.unpack("i", readback[:4])[0] & 0xff
+        return write_mode_byte(fd, value & 0xff)
     finally:
         os.close(fd)
-    if actual != value:
-        raise RuntimeError(f"EC mode readback mismatch: requested 0x{value:02x}, got 0x{actual:02x}")
-    return actual
 
 
 def set_hardware_mode_led(mode_key: str) -> None:
@@ -866,7 +876,16 @@ def sync_mode_led_from_profile(profile_id: str | None = None) -> str:
         _, profile_id = get_current_mode_info()
     mode_key = PROFILE_MODE_KEYS.get(profile_id)
     if mode_key:
-        set_hardware_mode_led(mode_key)
+        try:
+            set_hardware_mode_led(mode_key)
+        except PermissionError:
+            if os.geteuid() == 0:
+                raise
+            if not MODE_LED_HELPER.is_file():
+                raise RuntimeError("性能灯同步助手未安装，请更新 mechrevo-console") from None
+            confirmed = run_cmd(["/usr/bin/pkexec", "--disable-internal-agent", str(MODE_LED_HELPER)])
+            if confirmed != profile_id:
+                raise RuntimeError("性能灯同步期间档位已变化或助手回执无效") from None
     return profile_id
 
 
@@ -904,7 +923,7 @@ def set_mode(mode_name: str, notify: bool = False) -> None:
         if remaining <= 0:
             raise RuntimeError(f"Timed out waiting for active profile {target_id}; observed {active_id}")
         time.sleep(min(0.1, remaining))
-    set_hardware_mode_led(mode_key)
+    sync_mode_led_from_profile(target_id)
     if notify:
         short_title = title_name.split(" (", 1)[0]
         send_notification(
