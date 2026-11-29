@@ -1126,13 +1126,15 @@ class KeyboardSchedule:
             self.last_error = message
 
 
-def run_daemon(ec_only: bool = False, keyboard_schedule=None) -> None:
+def run_daemon(ec_only: bool = False, keyboard_schedule=None, *, handle_touchpad_hotkey: bool = True) -> None:
     """Listen to physical hotkey events.
 
     With ``ec_only`` the daemon deliberately avoids tccd and D-Bus: it writes
     the mode byte through /dev/tuxedo_io and ignores all other keys. This mode
     is intended for the root system service, which can access the 0600 control
     device and the root:input event node.
+
+    A desktop that handles F21 can take over the touchpad key independently.
     """
     dev_paths = [
         Path("/dev/input/by-path/platform-tuxedo_keyboard-event"),
@@ -1184,7 +1186,7 @@ def run_daemon(ec_only: bool = False, keyboard_schedule=None) -> None:
             except Exception as exc:
                 if attempt == 9:
                     last_profile_id = None
-                    print(f"[!] 性能档位暂不可用，继续监听触摸板热键: {exc}", file=sys.stderr)
+                    print(f"[!] 性能档位暂不可用，继续监听其他热键: {exc}", file=sys.stderr)
                     break
                 print(f"[!] 等待 tccd D-Bus 就绪 ({attempt + 1}/10): {exc}", file=sys.stderr)
                 time.sleep(0.5)
@@ -1216,7 +1218,7 @@ def run_daemon(ec_only: bool = False, keyboard_schedule=None) -> None:
                         last_profile_id = sync_mode_led_from_profile(current_profile_id)
                 except (RuntimeError, OSError, ValueError) as exc:
                     if last_profile_id is not None:
-                        print(f"[!] 性能档位暂不可用，触摸板热键继续工作: {exc}", file=sys.stderr)
+                        print(f"[!] 性能档位暂不可用，继续监听其他热键: {exc}", file=sys.stderr)
                     last_profile_id = None
                 continue
             data = f.read(event_size)
@@ -1274,7 +1276,7 @@ def run_daemon(ec_only: bool = False, keyboard_schedule=None) -> None:
                                 last_profile_id = sync_mode_led_from_profile()
                             except (RuntimeError, OSError, ValueError) as exc:
                                 last_profile_id = None
-                                print(f"[!] 性能档位切换失败，触摸板热键继续工作: {exc}", file=sys.stderr)
+                                print(f"[!] 性能档位切换失败，继续监听其他热键: {exc}", file=sys.stderr)
 
                 elif ec_only:
                     # The root EC-only service must not duplicate the user
@@ -1292,7 +1294,7 @@ def run_daemon(ec_only: bool = False, keyboard_schedule=None) -> None:
                             print(f"[!] Fn 锁切换失败: {exc}", file=sys.stderr)
 
                 # 3. Touchpad toggle key (KEY_F21 = 191)
-                elif ev_code == 191:
+                elif ev_code == 191 and handle_touchpad_hotkey:
                     if now - last_tp_trigger >= 0.4:
                         last_tp_trigger = now
                         print("[*] 捕捉到触控板硬件切换键 (KEY_F21) 触发！执行触控板开关...")
@@ -1802,6 +1804,11 @@ def main() -> int:
         action="store_true",
         help="不依赖 tccd，直接用 /dev/tuxedo_io 切换 EC 模式（需要 root；供系统服务使用）",
     )
+    p_daemon.add_argument(
+        "--no-touchpad-hotkey",
+        action="store_true",
+        help="由桌面处理触摸板热键时，关闭守护进程对该键的处理",
+    )
 
     p_daemon.add_argument("--no-keyboard-schedule", action="store_true", help="关闭默认自动键盘背光（保留外部控制器时使用）")
     p_daemon.add_argument("--day-start", type=clock_minute, default=420, help="白天开始 HH:MM，默认 07:00")
@@ -1863,7 +1870,8 @@ def main() -> int:
         elif args.command == "daemon":
             schedule = KeyboardSchedule(not args.no_keyboard_schedule, args.day_start,
                                         args.night_start, args.night_brightness)
-            run_daemon(ec_only=args.ec_only, keyboard_schedule=schedule)
+            run_daemon(ec_only=args.ec_only, keyboard_schedule=schedule,
+                       handle_touchpad_hotkey=not args.no_touchpad_hotkey)
         elif args.command == "fan":
             set_fan(args.action)
         elif args.command == "win-lock":

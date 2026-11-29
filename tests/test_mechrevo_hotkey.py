@@ -891,6 +891,19 @@ class TouchpadHelperTests(unittest.TestCase):
 
 
 class TouchpadHotkeyIndependenceTests(HotkeyStreamTests):
+    def test_desktop_can_own_touchpad_hotkey_without_disabling_fn_lock(self):
+        payload = b"".join(struct.pack("qqHHi", 0, 0, 1, code, value)
+                           for code, value in [(191, 1), (191, 0), (465, 1)])
+        self.run_pipe(payload, close_writer=True)
+        with mock.patch.object(control.sys, "argv", ["mechrevo-control", "daemon", "--no-touchpad-hotkey"]), \
+                mock.patch.object(control, "toggle_fn_lock") as toggle_fn, \
+                mock.patch.object(control, "toggle_touchpad") as toggle_pad, \
+                redirect_stderr(io.StringIO()) as stderr:
+            self.assertEqual(control.main(), 1)
+        self.assertIn("Hotkey input device disconnected", stderr.getvalue())
+        toggle_pad.assert_not_called()
+        toggle_fn.assert_called_once_with(notify=True)
+
     def test_missing_brightness_helper_does_not_stop_touchpad_hotkey(self):
         payload = b"".join(struct.pack("qqHHi", 0, 0, 1, code, 1) for code in (228, 191))
         self.run_pipe(payload, close_writer=True)

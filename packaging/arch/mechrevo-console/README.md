@@ -57,6 +57,21 @@ mechrevo-control touchpad toggle
 需先把桌面的触摸板设置恢复为启用。设备缺失、缺少内核属性或写入回读失败都会返回
 错误。旧工具若已解绑设备，应先用旧工具恢复或重启，再使用新命令。
 
+触摸板双击和 Fn 热键在部分 Uniwill 机型上会发出 `KEY_F21`。XKB 可将其映射为
+`XF86TouchpadToggle`。如果桌面与 `mechrevo-gaming-hotkey.service` 同时处理这个键，
+一次按键会切换两次。任选一个处理入口：
+
+- 由守护进程处理。在 Hyprland 的用户快捷键配置中，在加载默认绑定后取消 `F21` 和
+  `XF86TouchpadToggle` 绑定，然后重载配置。
+- 由桌面处理。用 `systemctl --user edit mechrevo-gaming-hotkey.service` 添加以下覆盖，
+  把原来使用的其他参数一并保留，然后重启用户服务。CLI 的 `touchpad` 命令仍可使用。
+
+  ```ini
+  [Service]
+  ExecStart=
+  ExecStart=/usr/bin/mechrevo-control daemon --no-touchpad-hotkey
+  ```
+
 ## 性能热键
 
 选择一个性能键处理者，避免一次按键切换两次：
