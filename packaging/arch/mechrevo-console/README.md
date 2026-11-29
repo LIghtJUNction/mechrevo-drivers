@@ -3,8 +3,8 @@
 `mechrevo-console` 提供 Rust CLI、原生 GUI、OEM helper 和 `mechrevo-control`
 桥接工具。控制台与 DKMS 包独立安装；内核驱动更新、已加载模块和控制台版本分别管理。
 
-当前配方固定源码 `d5f44c0c85d2e451b1e7d04f5f0808ec4c2ed424`，版本为
-`0.1.0.r1569.gd5f44c0-1`。固定提交保证每次构建使用同一份源码，工作区改动不进入包。
+当前配方固定源码 `e002260cd07a680d1936c867b6f75926f76bcc5f`，版本为
+`0.1.0.r1571.ge002260-1`。固定提交保证每次构建使用同一份源码，工作区改动不进入包。
 [公开发布记录](https://github.com/LIghtJUNction/mechrevo-drivers/releases)与本机安装验收分别记录。
 
 ## 构建与安装
@@ -17,8 +17,8 @@ Arch Linux 需要 Git、Rust、pkgconf、desktop-file-utils 和 libxml2；最低
 
 ```sh
 makepkg -s
-pacman -Qlp ./mechrevo-console-0.1.0.r1569.gd5f44c0-1-x86_64.pkg.tar.zst
-sudo pacman -U ./mechrevo-console-0.1.0.r1569.gd5f44c0-1-x86_64.pkg.tar.zst
+pacman -Qlp ./mechrevo-console-0.1.0.r1571.ge002260-1-x86_64.pkg.tar.zst
+sudo pacman -U ./mechrevo-console-0.1.0.r1571.ge002260-1-x86_64.pkg.tar.zst
 mechrevo-console --version
 mechrevo-console status --json
 mechrevo-control touchpad status
