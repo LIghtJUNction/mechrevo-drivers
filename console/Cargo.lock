@@ -3804,8 +3804,8 @@ dependencies = [
 
 [[package]]
 name = "zclap"
-version = "0.1.4"
-source = "git+https://github.com/LIghtJUNction/zclap.git#6bc825d3bbba8570462d2bdce8cb7945286b12c9"
+version = "0.1.5"
+source = "git+https://github.com/LIghtJUNction/zclap.git#92717ec94a014bc4c3cc94416df0f0cdecc681d8"
 
 [[package]]
 name = "zerocopy"
