@@ -143,7 +143,7 @@ int main(void) {
 """)
 
     def test_perkey_registration_failure_releases_exactly_registered_leds(self):
-        self.run_c(r"""
+        body = r"""
 #define ITE8291_NR_ROWS 6
 #define ITE8291_LEDS_PER_ROW_MAX 21
 #define ITE8291_KBD_BRIGHTNESS_MAX 50
@@ -151,6 +151,9 @@ int main(void) {
 #define ITE8291_KB_COLOR_DEFAULT_RED 255
 #define ITE8291_KB_COLOR_DEFAULT_GREEN 255
 #define ITE8291_KB_COLOR_DEFAULT_BLUE 255
+#define ITE8291_KB_COLOR_MAX_RED 255
+#define ITE8291_KB_COLOR_MAX_GREEN 255
+#define ITE8291_KB_COLOR_MAX_BLUE 255
 #define LED_FUNCTION_KBD_BACKLIGHT "kbd_backlight"
 #define LED_COLOR_ID_RED 0
 #define LED_COLOR_ID_GREEN 1
@@ -160,7 +163,12 @@ struct led_classdev {
     const char *name; int max_brightness, brightness;
     int (*brightness_set_blocking)(struct led_classdev *, enum led_brightness);
 };
-struct mc_subled { int color_index, intensity, channel; };
+struct mc_subled {
+    int color_index, intensity, channel;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 2, 0)
+    int max_intensity;
+#endif
+};
 struct led_classdev_mc { struct led_classdev led_cdev; int num_colors; struct mc_subled *subled_info; };
 struct ite8291_driver_data_perkey_t {
     struct led_classdev_mc mcled_cdevs[6][21];
@@ -179,6 +187,12 @@ static int index_of(struct led_classdev_mc *led) {
 static int devm_led_classdev_multicolor_register(void *dev, struct led_classdev_mc *led) {
     int index = index_of(led);
     assert(index == calls++);
+    for (int color = 0; color < 3; ++color) {
+        assert(led->subled_info[color].intensity == 255);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 2, 0)
+        assert(led->subled_info[color].max_intensity == 255);
+#endif
+    }
     if (index == fail_at) return -EIO;
     active[index] = 1; return 0;
 }
@@ -198,7 +212,11 @@ int main(void) {
     assert(register_leds(&dev) == 0 && calls == 126 && releases == 0);
     return 0;
 }
-""")
+"""
+        for version in (0x070100, 0x070200):
+            with self.subTest(version=version):
+                self.run_c("#define KERNEL_VERSION(a,b,c) (((a)<<16)|((b)<<8)|(c))\n"
+                           + f"#define LINUX_VERSION_CODE {version}\n" + body)
 
     def test_firmware_orientation_rejects_invalid_axes_without_partial_update(self):
         self.run_c(r"""

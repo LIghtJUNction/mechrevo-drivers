@@ -49,6 +49,7 @@ static void cancel_delayed_work_sync(int *work) {
     ++quiesces;
 }
 static bool uniwill_pm_ready, uniwill_pm_suspended;
+static bool uniwill_manual_mode_restore_needed;
 static __attribute__((unused)) int uw_charging_prio_attr_group, uw_charging_profile_attr_group;
 static u8 uniwill_kbd_bl_enable_state_on_start = 0xff;
 enum filter_slot { EMPTY, OURS, FOREIGN };

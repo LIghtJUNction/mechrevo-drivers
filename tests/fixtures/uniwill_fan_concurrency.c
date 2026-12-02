@@ -525,7 +525,8 @@ int main(int argc, char **argv)
         interleave(RAW_FULL, SUSPEND);
         assert(uniwill_pm_suspended && !direct_fan_control_suspend && !direct_fan_control_started);
         assert(ec[0x0751] == 0x51 && !direct_fan_control_restart_delayed_work.pending);
-        int before = event_count; assert(uniwill_keyboard_resume(NULL) == 0 && event_count == before);
+        int before = event_count; assert(uniwill_keyboard_resume(NULL) == 0 && event_count == before + 1);
+        assert(events[before].address == 0x0741 && ec[0x0741] == 1);
     } else if (strcmp(test, "legacy_mask_full_resume") == 0) {
         prepare_manual(); assert(uniwill_keyboard_suspend(NULL, 0) == 0);
         assert(uniwill_keyboard_resume(NULL) == 0); /* legacy worker now queued */

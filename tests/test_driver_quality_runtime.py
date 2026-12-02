@@ -89,26 +89,34 @@ class DriverQualityRuntime(unittest.TestCase):
                     if re.search(r"(?m)^static void " + name, keyboard):
                         old_helpers.append(function(keyboard, name))
                 fixture = fixture.replace("/* @OLD_LIGHTBAR_READERS@ */", "\n".join(old_helpers))
-            source, binary = path / f"{group}.c", path / group
+            source = path / f"{group}.c"
             source.write_text(fixture)
-            result = subprocess.run(
-                ["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
-                 "-Wno-unused-parameter", "-Wno-unused-function", "-Wno-unused-variable",
-                 "-Wno-unused-but-set-variable", "-Wno-sign-compare",
-                 str(source), "-o", str(binary)], text=True, capture_output=True,
-            )
-            if result.returncode:
-                raise AssertionError(result.stdout + result.stderr)
-            cls.binaries[group] = binary
+            # Exercise both sides of the 7.2 multicolor LED ABI boundary.
+            versions = (0x070100, 0x070200) if group == "clevo" else (0x070100,)
+            cls.binaries[group] = []
+            for version in versions:
+                binary = path / f"{group}-{version:x}"
+                version_flags = [f"-DLINUX_VERSION_CODE={version}"] if group == "clevo" else []
+                result = subprocess.run(
+                    ["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                     "-Wno-unused-parameter", "-Wno-unused-function", "-Wno-unused-variable",
+                     "-Wno-unused-but-set-variable", "-Wno-sign-compare",
+                     *version_flags, str(source), "-o", str(binary)], text=True, capture_output=True,
+                )
+                if result.returncode:
+                    raise AssertionError(result.stdout + result.stderr)
+                cls.binaries[group].append(binary)
 
     def check_case(self, group, case):
         def no_core():
             resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-        result = subprocess.run(
-            [str(self.binaries[group]), case], capture_output=True, text=True,
-            timeout=10, preexec_fn=no_core,
-        )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for binary in self.binaries[group]:
+            with self.subTest(binary=binary.name):
+                result = subprocess.run(
+                    [str(binary), case], capture_output=True, text=True,
+                    timeout=10, preexec_fn=no_core,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 CASES = {

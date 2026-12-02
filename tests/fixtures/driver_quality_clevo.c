@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
+#define KERNEL_VERSION(a, b, c) (((a) << 16) | ((b) << 8) | (c))
 typedef uint8_t u8;
 typedef uint32_t u32;
 typedef uint64_t u64;
@@ -49,7 +50,13 @@ struct led_classdev {
     void (*brightness_set)(struct led_classdev *, enum led_brightness);
     int (*brightness_set_blocking)(struct led_classdev *, enum led_brightness);
 };
-struct mc_subled { unsigned int color_index, brightness, intensity; u32 channel; };
+struct mc_subled {
+    unsigned int color_index, brightness, intensity;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 2, 0)
+    unsigned int max_intensity;
+#endif
+    u32 channel;
+};
 struct led_classdev_mc { struct led_classdev led_cdev; int num_colors; struct mc_subled *subled_info; };
 #define lcdev_to_mccdev(d) ((struct led_classdev_mc *)(d))
 struct kernel_param { void *arg; };
@@ -254,6 +261,11 @@ static void fn_response(u8 flag, u8 first, u8 second)
 int main(int argc, char **argv)
 {
     assert(argc == 2);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 2, 0)
+    for (size_t zone = 0; zone < ARRAY_SIZE(clevo_mcled_cdevs_subleds); ++zone)
+        for (size_t color = 0; color < ARRAY_SIZE(clevo_mcled_cdevs_subleds[zone]); ++color)
+            assert(clevo_mcled_cdevs_subleds[zone][color].max_intensity == 255);
+#endif
     const char *name = argv[1];
     struct clevo_interface_t wmi = { .string_id = CLEVO_INTERFACE_WMI_STRID, .method_call = interface_method };
     struct clevo_interface_t acpi = { .string_id = CLEVO_INTERFACE_ACPI_STRID, .method_call = interface_method };

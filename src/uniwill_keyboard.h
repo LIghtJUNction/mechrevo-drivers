@@ -2109,6 +2109,7 @@ static bool legacy_fan_mode_override_blocked;
 /* The fan-restore flag above is false in AUTO. It cannot describe device PM. */
 static bool uniwill_pm_ready;
 static bool uniwill_pm_suspended;
+static bool uniwill_manual_mode_restore_needed;
 /* Lock order: command -> state -> EC transport. The worker only takes state.
  * Never wait for that worker with state held: cancellation first blocks its
  * entry/requeue under state, drops state, and drains it under command. */
@@ -2167,6 +2168,18 @@ static int uw_fan_lock_active(bool cancel_work)
 	if (cancel_work)
 		uw_fan_quiesce_locked();
 	return 0;
+}
+
+static int uw_restore_manual_mode_locked(void)
+{
+	int status;
+
+	if (!uniwill_manual_mode_restore_needed)
+		return 0;
+	status = uniwill_write_ec_ram(0x0741, 0x01);
+	if (!status)
+		uniwill_manual_mode_restore_needed = false;
+	return status;
 }
 
 static void uw_legacy_fan_override_begin_locked(void)
@@ -2432,6 +2445,9 @@ int uw_init_fan(void)
 	int status = uw_fan_lock_active(false);
 	if (status)
 		return status;
+	status = uw_restore_manual_mode_locked();
+	if (status)
+		goto unlock;
 	universal = uniwill_device_features.uniwill_has_universal_ec_fan_control;
 	/* A valid table was historically a no-op here, including under FULL.
 	 * Pending PM intent must not turn that no-op into table cancellation. */
@@ -2659,6 +2675,11 @@ u32 uw_set_fan(u32 fan_index, u8 fan_speed)
 	}
 	if (direct_fan_control_restart_needed)
 		uw_fan_quiesce_locked();
+	status = uw_restore_manual_mode_locked();
+	if (status) {
+		uw_fan_unlock();
+		return status;
+	}
 	/* Failed PM restoration retains both saved targets. Retry that complete
 	 * operation before accepting a new per-fan request. */
 	if (uniwill_device_features.uniwill_has_universal_ec_fan_control && direct_fan_control_suspend) {
@@ -2756,6 +2777,7 @@ static int uw_fan_control_start(void)
 	uw_fan_quiesce_locked();
 	uniwill_fan_removed = true;
 	uniwill_pm_ready = false;
+	uniwill_manual_mode_restore_needed = false;
 	direct_fan_control_suspend = false;
 	fans_initialized = false;
 	/* Failed removal can leave an owned/uncertain RAM table. A rebind in
@@ -3050,6 +3072,9 @@ static int uw_restore_fan_state_locked(void)
 	int result, status, recovery_status;
 	bool universal = uniwill_device_features.uniwill_has_universal_ec_fan_control;
 
+	result = uw_restore_manual_mode_locked();
+	if (result)
+		return result;
 	if (!direct_fan_control_suspend || (!universal && legacy_fan_mode_override_blocked))
 		return 0;
 
@@ -3188,6 +3213,9 @@ static int uniwill_keyboard_resume(struct platform_device *dev)
 	}
 	/* Keep queued fan work out until this complete callback releases state. */
 	uniwill_pm_suspended = true;
+	/* Hibernation may clear AP-exists even when no manual target is saved.
+	 * Keep a failed write pending for the next resume or explicit fan call. */
+	uniwill_manual_mode_restore_needed = true;
 	/* Firmware may lose RAM tables while asleep, even when live registers
 	 * happen to survive on another model. Never trust a pre-sleep cache. */
 	if (uw_feats->uniwill_has_universal_ec_fan_control) {

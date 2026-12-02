@@ -495,6 +495,7 @@ int main(int argc, char **argv)
         assert_event_order('w', 0x0751, 'w', 0x0727);
         assert_event_order('w', 0x0727, 'w', 0x078c);
         clear_events(); assert(uniwill_keyboard_resume(&platform) == 0);
+        assert_event_order('w', 0x0741, 'w', 0x1804);
         assert_event_order('w', 0x1809, 'w', 0x0727);
         assert_event_order('w', 0x0727, 'L', 0);
         assert_event_order('L', 0, 'w', 0x078c);

@@ -29,6 +29,7 @@ static DEFINE_MUTEX(uniwill_fan_command_lock);
 static DEFINE_MUTEX(uniwill_fan_state_lock);
 static bool uniwill_fan_work_paused, uniwill_fan_removed;
 static bool uniwill_pm_ready, uniwill_pm_suspended;
+static bool uniwill_manual_mode_restore_needed;
 static void mutex_lock(struct mutex *lock) { assert(pthread_mutex_lock(&lock->native) == 0); }
 static void mutex_unlock(struct mutex *lock) { assert(pthread_mutex_unlock(&lock->native) == 0); }
 #define lockdep_assert_held(lock) do {} while (0)
@@ -58,7 +59,7 @@ static u16 mismatch_address;
 static int secondary_read_fail_event, full_before_mode_read;
 static u16 target_failure_address;
 static int target_failures;
-static bool target_cleanup_read_failure, landed_failed_table_write;
+static bool target_cleanup_read_failure, landed_failed_table_write, landed_failed_manual_mode_write;
 static int failed_commit_readbacks, recovery_write_failures, recovery_mismatches;
 static bool commit_verification_exhausted, recovery_clear_written, landed_failed_mode_write, landed_failed_fan_write, landed_failed_auto_write;
 static u8 ec[UINT16_MAX + 1u];
@@ -114,6 +115,7 @@ static int uniwill_write_ec_ram(u16 address, u8 value)
         if (target_failure && target_cleanup_read_failure)
             secondary_read_fail_event = event_count; /* fail next recovery read independently */
         if ((address == 0x0751 && landed_failed_mode_write) ||
+            (address == 0x0741 && landed_failed_manual_mode_write) ||
             (landed_failed_auto_write && (address == 0x07c5 || address == 0x07c6)) ||
             (landed_failed_table_write && (address == 0x0f20 || address == 0x0f50)) ||
             (landed_failed_fan_write && (address == 0x0751 || address == 0x1804 || address == 0x1809))) ec[address] = value;
@@ -177,7 +179,7 @@ static void reset(bool universal)
     exact_fail_event = secondary_read_fail_event = -1;
     full_before_mode_read = target_failures = 0;
     target_failure_address = 0;
-    target_cleanup_read_failure = landed_failed_table_write = false;
+    target_cleanup_read_failure = landed_failed_table_write = landed_failed_manual_mode_write = false;
     fault_status = -ETIMEDOUT;
     read_failures = write_failures = mismatch_reads = last_error = 0;
     uniwill_device_features.uniwill_has_universal_ec_fan_control = universal;
@@ -190,6 +192,7 @@ static void reset(bool universal)
     /* This isolated fan fixture starts in an already completed lifecycle. */
     uniwill_pm_ready = true;
     uniwill_pm_suspended = false;
+    uniwill_manual_mode_restore_needed = false;
     direct_fan_control_current_value_fan0_suspend_save = 0;
     direct_fan_control_current_value_fan1_suspend_save = 0;
     backlight_failures = 0;
@@ -621,15 +624,23 @@ int main(int argc, char **argv)
         }
     } else if (strcmp(test, "legacy_sync_resume_failures") == 0) {
         prepare_suspended(); clear_trace(); assert(uniwill_keyboard_resume(NULL) == 0);
-        int count = event_count; assert(count == 24);
+        int count = event_count; assert(count == 25);
         const int codes[] = {-EIO, -ENODEV, -ETIMEDOUT};
         for (unsigned int code = 0; code < sizeof(codes)/sizeof(codes[0]); ++code) {
             for (int failure = 0; failure < count; ++failure) {
                 prepare_suspended(); clear_trace(); fault_status = codes[code]; fail_after = failure;
                 assert(uniwill_keyboard_resume(NULL) == codes[code]);
                 assert(event_count == failure+1); /* no implicit second-fan retry */
-                assert(direct_fan_control_suspend && direct_fan_control_restart_needed && direct_fan_control_started);
-                assert_saved(83, 97); assert_cached(83, 97);
+                assert(direct_fan_control_suspend);
+                assert_saved(83, 97);
+                if (failure == 0) {
+                    assert(uniwill_manual_mode_restore_needed);
+                    assert(!direct_fan_control_restart_needed && !direct_fan_control_started);
+                    assert_cached(0, 0);
+                } else {
+                    assert(direct_fan_control_restart_needed && direct_fan_control_started);
+                    assert_cached(83, 97);
+                }
                 assert(!uniwill_pm_suspended && !direct_fan_control_restart_delayed_work.pending);
                 if (failure < count-1) assert(schedules == 0);
                 fail_after = -1; assert(uw_set_fan(0, 110) == 0);
@@ -795,6 +806,72 @@ int main(int argc, char **argv)
             assert(!direct_fan_control_restart_needed && !direct_fan_control_restart_delayed_work.pending);
             assert_cached(0, 0);
         }
+    } else if (strcmp(test, "pm_manual_mode_restore") == 0) {
+        for (int universal = 0; universal < 2; ++universal) {
+            for (int manual = 0; manual < 2; ++manual) {
+                if (manual) {
+                    if (universal) prepare_universal(); else prepare_manual();
+                } else reset(universal);
+                assert(uniwill_keyboard_suspend(NULL, 0) == 0);
+                if (universal) lose_universal_firmware_state();
+                ec[0x0741] = 0; clear_trace();
+                assert(uniwill_keyboard_resume(NULL) == 0);
+                assert(events[0].kind == 'w' && events[0].address == 0x0741 && events[0].value == 1);
+                assert(ec[0x0741] == 1 && !uniwill_manual_mode_restore_needed);
+                if (manual) {
+                    assert(ec[0x1804] == 83 && ec[0x1809] == 97);
+                    assert_saved(83, 97);
+                } else assert(event_count == 1 && schedules == 0);
+            }
+        }
+    } else if (strcmp(test, "pm_manual_mode_failure_retry") == 0) {
+        const int codes[] = {-EIO, -ENODEV, -ETIMEDOUT};
+        for (int universal = 0; universal < 2; ++universal) {
+            for (int landed = 0; landed < 2; ++landed) {
+                for (unsigned int code = 0; code < sizeof(codes) / sizeof(codes[0]); ++code) {
+                    if (universal) prepare_universal(); else prepare_manual();
+                    assert(uniwill_keyboard_suspend(NULL, 0) == 0);
+                    if (universal) lose_universal_firmware_state();
+                    ec[0x0741] = 0; clear_trace();
+                    fault_status = codes[code]; target_failure_address = 0x0741; target_failures = 1;
+                    landed_failed_manual_mode_write = landed;
+                    assert(uniwill_keyboard_resume(NULL) == codes[code]);
+                    assert(event_count == 1 && events[0].address == 0x0741);
+                    assert(ec[0x0741] == landed && uniwill_manual_mode_restore_needed);
+                    assert(direct_fan_control_suspend && !uniwill_pm_suspended);
+                    assert(!direct_fan_control_restart_delayed_work.pending && schedules == 0);
+                    assert_saved(83, 97); assert_cached(0, 0);
+                    clear_trace();
+                    assert((int)uw_set_fan(2, 110) == -EINVAL && event_count == 0);
+                    target_failures = 1;
+                    assert((int)uw_set_fan(0, 110) == codes[code]);
+                    assert(event_count == 1 && events[0].address == 0x0741);
+                    assert(uniwill_manual_mode_restore_needed && direct_fan_control_suspend);
+                    assert_saved(83, 97);
+                    clear_trace();
+                    assert(uw_set_fan(0, 110) == 0);
+                    assert(events[0].kind == 'w' && events[0].address == 0x0741 && events[0].value == 1);
+                    assert(!uniwill_manual_mode_restore_needed && ec[0x0741] == 1);
+                    assert(ec[0x1804] == 110 && ec[0x1809] == 97);
+                    assert(uniwill_keyboard_resume(NULL) == 0 && !direct_fan_control_suspend);
+                }
+            }
+        }
+    } else if (strcmp(test, "pm_manual_mode_auto_retry") == 0) {
+        for (int universal = 0; universal < 2; ++universal) {
+            reset(universal); assert(uniwill_keyboard_suspend(NULL, 0) == 0);
+            ec[0x0741] = 0; clear_trace(); target_failure_address = 0x0741; target_failures = 1;
+            assert(uniwill_keyboard_resume(NULL) == -ETIMEDOUT && uniwill_manual_mode_restore_needed);
+            assert(!direct_fan_control_suspend && !uniwill_pm_suspended && event_count == 1);
+            clear_trace(); assert(uw_init_fan() == 0 && !uniwill_manual_mode_restore_needed);
+            assert(events[0].address == 0x0741 && ec[0x0741] == 1);
+            assert(!direct_fan_control_suspend && !direct_fan_control_restart_delayed_work.pending);
+            reset(universal); assert(uniwill_keyboard_suspend(NULL, 0) == 0);
+            ec[0x0741] = 0; clear_trace(); target_failure_address = 0x0741; target_failures = 1;
+            assert(uniwill_keyboard_resume(NULL) == -ETIMEDOUT);
+            clear_trace(); assert(uniwill_keyboard_resume(NULL) == 0);
+            assert(event_count == 1 && ec[0x0741] == 1 && !uniwill_manual_mode_restore_needed);
+        }
     } else if (strcmp(test, "pm_success") == 0) {
         prepare_suspended();
         int queue_index = schedules;
@@ -807,7 +884,7 @@ int main(int argc, char **argv)
     } else if (strcmp(test, "pm_resume_second_fan_error") == 0) {
         prepare_suspended();
         int queue_index = schedules, begin = event_count;
-        write_failures = 1;
+        target_failure_address = 0x1809; target_failures = 1;
         assert(uniwill_keyboard_resume(NULL) == -ETIMEDOUT && direct_fan_control_suspend);
         assert_cached(83, 97); assert_saved(83, 97);
         assert(schedules == queue_index);
@@ -845,7 +922,7 @@ int main(int argc, char **argv)
         for (int error = 0; error < 3; ++error) {
             prepare_suspended(); fault_status = errnos[error];
             for (int attempt = 1; attempt <= 3; ++attempt) {
-                write_failures = 1;
+                target_failure_address = 0x1809; target_failures = 1;
                 assert(uniwill_keyboard_resume(NULL) == errnos[error] && direct_fan_control_suspend);
                 assert_cached(83, 97); assert_saved(83, 97);
                 assert(backlight_enabled == 1 && leds_calls == attempt);
@@ -884,9 +961,10 @@ int main(int argc, char **argv)
             assert(events[event_count - 1].kind == 'r' && events[event_count - 1].address == 0x0727);
             assert(ec[0x0727] == 0xe5);
             reset(false); uniwill_device_features.uniwill_custom_profile_mode_needed = true;
-            ec[0x0727] = 0xa5; fail_after = failure; backlight_enabled = 0;
+            ec[0x0727] = 0xa5; fail_after = failure + 1; backlight_enabled = 0;
             assert(uniwill_keyboard_resume(NULL) == -ETIMEDOUT);
-            assert(event_count == failure + 1 && backlight_enabled == 1);
+            assert(event_count == failure + 2 && backlight_enabled == 1);
+            assert(events[0].address == 0x0741 && ec[0x0741] == 1);
             assert(leds_calls == 1 && priority_calls == 1 && profile_calls == 1);
             assert(ec[0x0727] == 0xa5);
         }
@@ -934,7 +1012,7 @@ int main(int argc, char **argv)
         assert_cached(0, 0);
         int count = event_count, queued = schedules;
         assert(uniwill_keyboard_suspend(NULL, 0) == 0 && uniwill_keyboard_resume(NULL) == 0);
-        assert(event_count == count && schedules == queued && ec[0x0751] == 0x11);
+        assert(event_count == count + 1 && events[count].address == 0x0741 && schedules == queued && ec[0x0751] == 0x11);
         assert(!direct_fan_control_started && !direct_fan_control_restart_delayed_work.pending);
     } else if (strcmp(test, "universal_partial_target_recovery") == 0) {
         const int statuses[] = {-EIO, -ENODEV, -ETIMEDOUT};
@@ -1273,7 +1351,7 @@ int main(int argc, char **argv)
         assert(uniwill_keyboard_suspend(NULL, 0) == 0);
         lose_universal_firmware_state(); clear_trace();
         assert(uniwill_keyboard_resume(NULL) == 0 && !universal_fan_manual_active);
-        assert(writes == 0 && schedules == 0);
+        assert(writes == 1 && event_count == 1 && events[0].address == 0x0741 && schedules == 0);
     } else if (strcmp(test, "universal_pm_suspend_failures") == 0) {
         prepare_universal(); assert(uniwill_keyboard_suspend(NULL, 0) == 0);
         int count = event_count;
@@ -1334,7 +1412,7 @@ int main(int argc, char **argv)
         assert_saved(83, 97);
         clear_trace(); assert(uw_set_fan_auto() == 0);
         assert(!direct_fan_control_suspend && !universal_fan_manual_active);
-        clear_trace(); assert(uniwill_keyboard_resume(NULL) == 0 && writes == 0);
+        clear_trace(); assert(uniwill_keyboard_resume(NULL) == 0 && writes == 1 && ec[0x0741] == 1);
     } else if (strcmp(test, "universal_pm_full_override") == 0) {
         prepare_universal(); assert(uniwill_keyboard_suspend(NULL, 0) == 0);
         lose_universal_firmware_state(); clear_trace(); fail_after = 0;
@@ -1351,12 +1429,12 @@ int main(int argc, char **argv)
             assert(!(ec[0x07c6] & 4) && !(ec[0x07c5] & 0x80));
             assert(ec[0x0751] == 0x51);
             clear_trace(); assert(uniwill_keyboard_resume(NULL) == 0);
-            assert(writes == 0 && ec[0x0751] == 0x51 && schedules == 0);
+            assert(writes == 1 && events[0].address == 0x0741 && ec[0x0751] == 0x51 && schedules == 0);
             assert((int)uw_set_fan(0, 110) == -EBUSY);
             assert(uw_set_mode(0x11) == 0); /* raw FULL clear cannot revive old table */
             assert(!(ec[0x07c6] & 4));
             assert(uniwill_keyboard_suspend(NULL, 0) == 0 && !direct_fan_control_suspend);
-            clear_trace(); assert(uniwill_keyboard_resume(NULL) == 0 && writes == 0);
+            clear_trace(); assert(uniwill_keyboard_resume(NULL) == 0 && writes == 1 && events[0].address == 0x0741);
             clear_trace(); assert(uw_set_fan(0, 110) == 0 && universal_fan_manual_active);
             assert(ec[0x0f20] == 110 && ec[0x1804] == 110 && schedules == 0);
         }
@@ -1421,7 +1499,7 @@ int main(int argc, char **argv)
                 assert(event_count == 0 && schedules == 0);
                 assert(uniwill_keyboard_suspend(NULL, 0) == 0);
                 assert(uniwill_keyboard_resume(NULL) == 0);
-                assert(event_count == 0 && ec[0x0751] == expected && schedules == 0);
+                assert(event_count == 1 && events[0].address == 0x0741 && ec[0x0751] == expected && schedules == 0);
             }
         }
     } else if (strcmp(test, "legacy_override_failures") == 0) {
@@ -1447,7 +1525,7 @@ int main(int argc, char **argv)
                     assert(event_count == 0 && schedules == 0);
                     assert(uniwill_keyboard_suspend(NULL, 0) == 0);
                     assert(uniwill_keyboard_resume(NULL) == 0);
-                    assert(event_count == 0 && schedules == 0 && legacy_fan_mode_override_blocked);
+                    assert(event_count == 1 && events[0].address == 0x0741 && schedules == 0 && legacy_fan_mode_override_blocked);
                     assert(ec[0x0751] == uncertain_mode);
                     assert((int)uw_set_fan(2, 110) == -EINVAL && legacy_fan_mode_override_blocked);
                     assert(uw_set_fan(0, 110) == 0 && !legacy_fan_mode_override_blocked);

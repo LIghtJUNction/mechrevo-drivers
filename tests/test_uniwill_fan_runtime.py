@@ -46,7 +46,7 @@ class UniwillFanRuntime(unittest.TestCase):
             if not match:
                 raise AssertionError("Missing driver constant: " + name)
             constants.append(match.group())
-        names = ("uniwill_set_custom_profile_mode", "uniwill_write_ec_ram_with_retry", "uw_fan_quiesce_locked", "uw_fan_lock", "uw_fan_unlock", "uw_fan_lock_active",
+        names = ("uniwill_set_custom_profile_mode", "uniwill_write_ec_ram_with_retry", "uw_fan_quiesce_locked", "uw_fan_lock", "uw_fan_unlock", "uw_fan_lock_active", "uw_restore_manual_mode_locked",
                  "uw_legacy_fan_override_begin_locked", "uw_legacy_fan_override_finish_locked",
                  "uw_set_mode", "uw_update_mode", "uw_write_tdp",
                  "set_full_fan_mode_locked", "set_full_fan_mode", "uw_init_fan_locked", "uw_init_fan",
@@ -252,6 +252,15 @@ class UniwillFanRuntime(unittest.TestCase):
 
     def test_failed_auto_of_maintenance_request_is_synchronously_recovered_by_next_manual_request(self):
         self.check_case("legacy_auto_queue_recovery")
+
+    def test_hibernate_restores_manual_mode_before_fan_targets_in_manual_and_auto(self):
+        self.check_case("pm_manual_mode_restore")
+
+    def test_manual_mode_resume_failure_keeps_targets_and_explicit_retry_prerequisite(self):
+        self.check_case("pm_manual_mode_failure_retry")
+
+    def test_manual_mode_restore_without_saved_targets_retries_through_init_or_resume(self):
+        self.check_case("pm_manual_mode_auto_retry")
 
     def test_suspend_resume_preserves_both_nonzero_fan_targets(self):
         self.check_case("pm_success")

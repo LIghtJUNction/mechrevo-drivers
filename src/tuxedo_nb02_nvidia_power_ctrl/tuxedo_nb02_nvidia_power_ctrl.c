@@ -296,8 +296,37 @@ static struct attribute *power_ctrl_attrs[] = {
 	NULL
 };
 
+static umode_t power_ctrl_is_visible(struct kobject * __unused kobj,
+                                    struct attribute *attr, int __unused index)
+{
+	if (attr != &dev_attr_ctgp_offset.attr
+#ifdef DEBUG
+	    && attr != &dev_attr_ctgp_enable.attr
+#endif
+	   )
+		return attr->mode;
+
+	/* These upstream IBP (non-Max) models do not implement cTGP. */
+	if (dmi_match(DMI_BOARD_NAME, "PHxTxX1") ||
+	    dmi_match(DMI_BOARD_NAME, "PHxTQx1") ||
+	    dmi_match(DMI_BOARD_NAME, "PHxARX1_PHxAQF1") ||
+	    dmi_match(DMI_BOARD_NAME, "PH6AG01_PH6AQ71_PH6AQI1") ||
+	    dmi_match(DMI_BOARD_NAME, "PH4PRX1_PH6PRX1") ||
+	    dmi_match(DMI_BOARD_NAME, "PH4PG31") ||
+	    dmi_match(DMI_BOARD_NAME, "PH6PG01_PH6PG71") ||
+	    dmi_match(DMI_BOARD_NAME, "GXxHRXx") ||
+	    dmi_match(DMI_BOARD_NAME, "GXxMRXx") ||
+	    dmi_match(DMI_BOARD_NAME, "XxHP4NAx") ||
+	    dmi_match(DMI_BOARD_NAME, "XxKK4NAx_XxSP4NAx") ||
+	    dmi_match(DMI_BOARD_NAME, "XxAR4NAx"))
+		return 0;
+
+	return attr->mode;
+}
+
 static const struct attribute_group power_ctrl_attr_group = {
-	.attrs = power_ctrl_attrs
+	.attrs = power_ctrl_attrs,
+	.is_visible = power_ctrl_is_visible
 };
 
 static int __init init_sysfs_attrs(struct platform_device *pdev)
