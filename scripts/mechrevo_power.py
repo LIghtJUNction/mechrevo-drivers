@@ -51,6 +51,11 @@ IDENTITY = {"sys_vendor": "MECHREVO", "product_name": "Kuangshi16Pro Series GM6P
             "bios_version": "N.1.09MRO07"}
 CPU_MODEL = "12th Gen Intel(R) Core(TM) i9-12900HX"
 QUALIFIED_THERMALD_SHA256 = "fbe6b27d2854fa8636c7bbdbcc953d1665a2c3b23534026dd42d68a2ffa8c767"
+# Arch extra thermald 2:2.5.13-1; exact payload checked on GM6PX0X.
+# Requalification remains an explicit set operation, never a startup fallback.
+QUALIFIED_THERMALD_REBUILDS = frozenset({
+    "d2c77936d5866f51a81f3555cb170c31f9f1a150ecbb2c6498a172368b136fbd",
+})
 # RAPL's max_power field is the CPU thermal-spec reference, not a minimum
 # writable limit. Keep host qualification separate from the user cap range.
 THERMAL_SPEC_POWER_UW = 55_000_000
@@ -79,21 +84,21 @@ def json_bytes(value):
 
 
 def temperature_target(target):
-    if target is not None and (type(target) is not int or target != 90):
-        raise ValueError("Only the qualified optional 90 Celsius passive target is supported")
+    if target is not None and (type(target) is not int or target not in (75, 90)):
+        raise ValueError("Only the qualified optional 75 or 90 Celsius passive targets are supported")
 
 
 def polling_target(polling_seconds, target_celsius):
     if polling_seconds is not None and (type(polling_seconds) is not int
-                                       or polling_seconds != 1 or target_celsius != 90):
-        raise ValueError("Optional 1 second polling requires the qualified 90 Celsius passive target")
+                                       or polling_seconds != 1 or target_celsius not in (75, 90)):
+        raise ValueError("Optional 1 second polling requires a qualified 75 or 90 Celsius passive target")
 
 
 def rapl_debounce_target(seconds, target_celsius, polling_seconds):
     if seconds is not None and (type(seconds) is not int or seconds != 0
-                                or type(target_celsius) is not int or target_celsius != 90
+                                or type(target_celsius) is not int or target_celsius not in (75, 90)
                                 or type(polling_seconds) is not int or polling_seconds != 1):
-        raise ValueError("Optional zero RAPL debounce requires explicit 90 Celsius target and 1 second polling")
+        raise ValueError("Optional zero RAPL debounce requires explicit 75 or 90 Celsius target and 1 second polling")
 
 
 def managed_exec_start(target_celsius=None):
@@ -459,6 +464,7 @@ class Environment:
 class PowerController:
     def __init__(self, env=None):
         self.env = env or Environment()
+        self.backup_enabled = True
 
     def require_root(self):
         if self.env.uid != 0:
@@ -748,7 +754,7 @@ class PowerController:
     def managed_xml_hashes(self, cap, preference, target, polling, debounce):
         xml = self.xml(cap, preference, target, polling, debounce)
         hashes = {digest(xml)}
-        if target is not None:
+        if target == 90:
             # Releases before c60aee5 generated the same XML with zero hysteresis.
             current_hyst = f"<Hyst>{THERMAL_HYSTERESIS_MILLICELSIUS}</Hyst>".encode()
             hashes.add(digest(xml.replace(current_hyst, b"<Hyst>0</Hyst>", 1)))
@@ -812,7 +818,7 @@ class PowerController:
             raise PowerError("thermald must be active or starting before apply")
         return service
 
-    def qualify(self, state, *, require_running=True):
+    def qualify(self, state, *, require_running=True, allow_binary_change=False):
         self.qualify_target(state.get("target_celsius") if state else None)
         host = {key: self.env.read_control("/sys/class/dmi/id/" + key) for key in IDENTITY}
         if host != IDENTITY:
@@ -824,10 +830,12 @@ class PowerController:
         if self.env.command("/usr/bin/thermald", "--version") != "2.5.13":
             raise PowerError("Only thermald 2.5.13 is qualified")
         binary_hash = digest(self.env.regular("/usr/bin/thermald"))
-        if binary_hash != QUALIFIED_THERMALD_SHA256:
+        qualified_hashes = {QUALIFIED_THERMALD_SHA256, *QUALIFIED_THERMALD_REBUILDS}
+        if binary_hash not in qualified_hashes:
             raise PowerError("This thermald binary has not been qualified")
         if state and state["thermald_sha256"] != binary_hash:
-            raise PowerError("thermald binary changed since set")
+            if not allow_binary_change or state["thermald_sha256"] not in qualified_hashes:
+                raise PowerError("thermald binary changed since set; explicitly set a policy to requalify a known rebuild")
         for path in PPCC_PATHS + ("/sys/bus/platform/drivers/int3400 thermal",):
             if self.env.exists(path):
                 raise PowerError(f"Unqualified adaptive or PPCC interface: {path}")
@@ -912,6 +920,10 @@ class PowerController:
         return value
 
     def backup(self, operation, old_files, snapshot):
+        if not self.backup_enabled:
+            # The managed state and in-memory transaction still support rollback.
+            # This opt-out controls only the additional archival copy.
+            return "not-requested"
         date = time.strftime("%Y%m%d", time.localtime(self.env.clock()))
         name = date + "-" + str(uuid.uuid4())
         directory = BACKUP_ROOT + "/" + name
@@ -935,12 +947,18 @@ class PowerController:
             raise PowerError("Recovery backup verification failed")
         return target
 
+    @staticmethod
+    def recovery_hint(backup):
+        if backup == "not-requested":
+            return "no archival copy requested; inspect transaction state and receipts"
+        return f"recovery backup: {backup}"
+
     def restart(self):
         # Never call while holding flock: ExecStartPost runs apply and takes it.
         self.env.command("systemctl", "daemon-reload")
         self.env.command("systemctl", "restart", "thermald.service")
 
-    def restore(self, old_files, expected_hashes, transaction):
+    def restore(self, old_files, expected_hashes, transaction, *, requalified_thermald_sha256=None):
         with self.lock():
             current = self.load_state()
             if not current or transaction not in (current.get("transaction", {}).get("id"),
@@ -953,6 +971,16 @@ class PowerController:
                     raise PowerError(f"File changed during operation; rollback refused: {path}")
             target = json.loads(old_files[STATE]) if old_files[STATE] is not None else None
             barrier = dict(target if target is not None else current)
+            if requalified_thermald_sha256 is not None:
+                qualified_hashes = {QUALIFIED_THERMALD_SHA256, *QUALIFIED_THERMALD_REBUILDS}
+                actual_hash = digest(self.env.regular("/usr/bin/thermald"))
+                if (target is None or target["thermald_sha256"] not in qualified_hashes
+                        or requalified_thermald_sha256 not in qualified_hashes
+                        or current["thermald_sha256"] != requalified_thermald_sha256
+                        or actual_hash != requalified_thermald_sha256):
+                    raise PowerError("Requalified thermald changed; rollback refused")
+                # Restore the prior policy on the exact rebuild this set checked.
+                barrier["thermald_sha256"] = requalified_thermald_sha256
             barrier.update(operation_id=transaction, last_apply=None, backup=current["backup"],
                            transaction={"id": transaction,
                                         "operation": "rollback" if target is not None else "rollback_stock",
@@ -993,7 +1021,10 @@ class PowerController:
             previous = self.load_state()
             if previous and previous.get("transaction"):
                 raise PowerError("Another transaction is pending; inspect recovery receipts")
-            host, preference, observed, _, tcc = self.qualify(previous)
+            host, preference, observed, _, tcc = self.qualify(previous, allow_binary_change=True)
+            qualified_binary = digest(self.env.regular("/usr/bin/thermald"))
+            if previous and previous["thermald_sha256"] != qualified_binary:
+                context["requalified_thermald_sha256"] = qualified_binary
             self.qualify_target(target_celsius)
             ceiling = previous["initial_ceiling_uw"] if previous else min(v["pl1_uw"] for v in observed.values())
             cap = watts * 1_000_000
@@ -1085,12 +1116,13 @@ class PowerController:
                 raise
             backup = context["backup"]
             try:
-                self.restore(context["old_files"], context["hashes"], transaction)
+                self.restore(context["old_files"], context["hashes"], transaction,
+                             requalified_thermald_sha256=context.get("requalified_thermald_sha256"))
                 recovery = "configuration restored and thermald active"
             except (Exception, KeyboardInterrupt) as rollback:
                 recovery = f"ROLLBACK FAILED: {rollback}"
             self.receipt("set", False, error=str(exc), recovery=recovery, backup=backup)
-            raise PowerError(f"Set failed: {exc}; {recovery}; recovery backup: {backup}") from exc
+            raise PowerError(f"Set failed: {exc}; {recovery}; {self.recovery_hint(backup)}") from exc
 
     def apply(self):
         self.require_root()
@@ -1197,7 +1229,7 @@ class PowerController:
             except (Exception, KeyboardInterrupt) as rollback:
                 recovery = f"ROLLBACK FAILED: {rollback}"
             self.receipt("clear", False, error=str(exc), recovery=recovery, backup=backup)
-            raise PowerError(f"Clear failed: {exc}; {recovery}; recovery backup: {backup}") from exc
+            raise PowerError(f"Clear failed: {exc}; {recovery}; {self.recovery_hint(backup)}") from exc
 
     def recover(self):
         """Explicitly restore stock policy after an interrupted owner has exited."""
@@ -1255,7 +1287,7 @@ class PowerController:
             if backup is not None:
                 self.receipt("recover", False, error=str(exc), backup=backup,
                              recovery="pending state retained; retry recover after this owner exits")
-                raise PowerError(f"Recovery failed: {exc}; recovery backup: {backup}") from exc
+                raise PowerError(f"Recovery failed: {exc}; {self.recovery_hint(backup)}") from exc
             if isinstance(exc, PowerError):
                 raise
             raise PowerError(f"Recovery preflight failed: {exc}") from exc
@@ -1340,14 +1372,18 @@ def main(argv=None):
     commands.add_parser("status", help="Read desired limit, actual PL1 and thermald state")
     setter = commands.add_parser("set", help="Configure a PL1 ceiling (qualified host only)")
     setter.add_argument("watts", type=int)
-    setter.add_argument("--target-celsius", type=int, choices=(90,), help="Optional CPU passive cooling target; not a hard temperature limit")
-    setter.add_argument("--polling-seconds", type=int, choices=(1,), help="Optional cold-state polling interval; requires --target-celsius 90")
-    setter.add_argument("--rapl-debounce-seconds", type=int, choices=(0,), help="Optional zero RAPL cooldown; requires explicit --target-celsius 90 --polling-seconds 1")
-    commands.add_parser("clear", help="Restore the stock thermald configuration")
+    setter.add_argument("--target-celsius", type=int, choices=(75, 90), help="Optional CPU passive cooling target; not a hard temperature limit")
+    setter.add_argument("--polling-seconds", type=int, choices=(1,), help="Optional cold-state polling interval; requires --target-celsius 75 or 90")
+    setter.add_argument("--rapl-debounce-seconds", type=int, choices=(0,), help="Optional zero RAPL cooldown; requires explicit temperature target and --polling-seconds 1")
+    clearer = commands.add_parser("clear", help="Restore the stock thermald configuration")
     commands.add_parser("apply", help="Apply managed PL1 once; used by thermald ExecStartPost")
-    commands.add_parser("recover", help="Restore stock policy after an interrupted transaction owner exits")
+    recovery = commands.add_parser("recover", help="Restore stock policy after an interrupted transaction owner exits")
+    for command in (setter, clearer, recovery):
+        command.add_argument("--no-backup", action="store_true",
+                             help="Skip archival copies; keep transaction state, receipts and failure rollback")
     args = parser.parse_args(argv)
     controller = PowerController()
+    controller.backup_enabled = not getattr(args, "no_backup", False)
     def interrupted(signum, _frame):
         raise PowerError("Interrupted by " + signal.Signals(signum).name)
     previous_handler = signal.signal(signal.SIGTERM, interrupted)

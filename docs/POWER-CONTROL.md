@@ -8,11 +8,55 @@
 目前只允许以下组合：MECHREVO 旷世 16 Pro `GM6PX0X`、BIOS `N.1.09MRO07`、
 Intel Core i9-12900HX、`thermald 2.5.13`，并且本机必须满足程序检查的固件、
 RAPL 和服务配置条件。其他型号、BIOS、PPCC 或自适应温控平台会拒绝应用。
-本次还固定已核对的发行版二进制 SHA-256；更新 `thermald` 后需要重新核验，不能仅凭版本相同放行。
+工具固定已核对的发行版二进制 SHA-256；更新 `thermald` 后需要显式重新设置策略完成核验，不能仅凭版本相同放行。
 命令下限为 35 W，上限不超过首次配置时保存的长期限值。55 W 的热设计参考值
 用于核对本机身份，不是 RAPL 最低可写功率。35／45 W 的原生温控范围已通过源码回归，
 包括继续降限、解除降温限制后回到用户上限，以及升级到下一降温设备。
 各目标值的实机结果另见硬件记录；命令接受不等于厂商额定安全值或性能最佳值。
+
+## 日常节能与发行版构建更新
+
+已核对的 GM6PX0X 可以选用 35 W 长期预算和 75°C 软件降温点：
+
+```sh
+sudo mechrevo-power set 35 --target-celsius 75 --polling-seconds 1 --no-backup
+sudo mechrevo-power status
+```
+
+75°C 是本机日常节能策略的控制目标。达到目标后，thermald 在 17.5–35 W
+范围内逐步降低长期功耗，并保留原生频率限制等后续降温手段；温度回落到
+72°C 以下后释放这次限制，最高恢复到 35 W。硬件继续按负载动态调整频率。
+该设置影响 CPU 长期平均功耗；PL2 短时预算仍单独报告，温度尖峰与整机功耗
+需要实际观测。
+
+75°C 与既有 90°C 都支持每秒轮询及显式零 RAPL 防抖。默认保留原生降限防抖。
+75°C 不接受旧版 90°C 曾使用过的零滞回配置。CPU、BIOS、原生传感器、
+完整降温顺序、受管配置身份和双 RAPL 回读仍逐项检查。
+
+已接受的精确 stock thermald 构建：
+
+| 构建 | 二进制 SHA-256 |
+| --- | --- |
+| 先前核验的 2:2.5.13-1.1 | `fbe6b27d2854fa8636c7bbdbcc953d1665a2c3b23534026dd42d68a2ffa8c767` |
+| Arch extra 2:2.5.13-1 | `d2c77936d5866f51a81f3555cb170c31f9f1a150ecbb2c6498a172368b136fbd` |
+
+安装包校验、原生控制回归与本机应用结果分别记录在
+[2026-12-07 验收记录](verification/energy-policy-2026-12-07.md)。
+`status` 与启动回调 `apply` 在二进制变化后继续拒绝应用；
+只有显式 `set` 可在旧、新构建均已核验且其余资格检查通过时更新状态。
+未知构建仍拒绝。若重新设置期间重启失败，恢复原功耗策略时保留本次已核验的
+二进制身份，并重新检查真实文件和应用回执。
+
+`set`、`clear`、`recover` 可使用 `--no-backup` 取消额外归档副本。
+托管事务状态、应用收据与失败回滚仍运行；状态的 `backup=not-requested`
+明确表示未创建恢复归档。默认调用保持原有归档行为。
+
+TUXEDO 可通过 `/etc/tcc/settings` 的 `stateMap` 为接电与电池选择不同
+CPU profile。由它管理 EPP 和频率时，应停用其他重复写这些参数的服务。
+`mechrevo-power` 继续通过 thermald 管理长期功耗和温度，不增加反复写
+RAPL 的后台循环。原生控制依据：
+[Linux intel_pstate](https://docs.kernel.org/admin-guide/pm/intel_pstate.html)、
+[Linux powercap](https://docs.kernel.org/power/powercap/powercap.html)。
 
 ## 使用
 
@@ -103,7 +147,7 @@ Alder Lake 的 6 位偏移见该版本 [adl_features](https://github.com/torvald
 原因进入 `diagnostic_errors`，不改变 `holding_scope=cpu_package_pl1`、PL1 成功判断或命令退出码。
 这是新增源码接口，已安装包是否包含它须分别核验。
 
-当前只支持本机验证范围内的 90°C。此选项用有效的 `x86_pkg_temp` 传感器替换 CPU PASSIVE
+当前支持本机核验的 75°C 日常节能目标与既有 90°C 目标。此选项用有效的 `x86_pkg_temp` 传感器替换 CPU PASSIVE
 控制点，并按冻结源码保留完整默认降温手段及顺序：`rapl_controller`、`intel_pstate`、
 `intel_powerclamp`、`cpufreq`、`Processor`；实际不存在的设备与原生路径一样跳过。
 不使用缺失传感器的错误分支来更新阈值，不改硬件 TCC、风扇表或 D-Bus 控制权限。
@@ -119,13 +163,13 @@ Alder Lake 的 6 位偏移见该版本 [adl_features](https://github.com/torvald
 启用目标时服务额外使用 `--loglevel=info`，便于从真实启动日志核对 CPU trip 和降温绑定；
 不修改日志轮转或开放 D-Bus。更早降低功耗/频率可能影响性能。
 
-`--polling-seconds 1` 必须同时指定 90°C 目标，将匹配平台的基础轮询缩为每秒一次。
+`--polling-seconds 1` 必须同时指定 75°C 或 90°C 目标，将匹配平台的基础轮询缩为每秒一次。
 本机原生冷态每 4 秒检查，超过 81°C 的轮询控制点后热态本来已每秒检查；
 缩短基础轮询主要针对冷态突然升温的首次介入。原生降温设备的防抖和降限递进不变，
 不能保证消除短时尖峰。省略此参数保持原生轮询，也保留旧版 90°C 状态的字节兼容。
 
 连续降限还受原生降温设备默认两秒防抖控制：源码比较使用 `<= 2`，每秒检查时实际约每三秒
-才推进一次。可显式使用快速 RAPL 递进，仅支持已核验的 90°C／每秒轮询组合：
+才推进一次。可显式使用快速 RAPL 递进，支持已核验的 75°C 或 90°C／每秒轮询组合：
 
 ```sh
 sudo mechrevo-power set 55 --target-celsius 90 --polling-seconds 1 --rapl-debounce-seconds 0

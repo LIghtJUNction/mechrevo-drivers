@@ -146,9 +146,9 @@ static void native_trips(cthd_zone &zone) {
     cthd_trip_point active(1, ACTIVE, 90000, 0, 0, DEFAULT_SENSOR_ID, SEQUENTIAL);
     zone.add_trip(active);
 }
-static bool qualified(cthd_zone &zone) {
+static bool qualified(cthd_zone &zone, unsigned expected_target = 90000) {
     auto &trip = zone.passive();
-    if (sensor_errors || trip.get_trip_temp() != 90000 || trip.get_trip_hyst() != 3000
+    if (sensor_errors || trip.get_trip_temp() != expected_target || trip.get_trip_hyst() != 3000
             || trip.get_sensor_id() != 7 || trip.get_cdev_count() != native_order.size()) return false;
     for (unsigned i = 0; i < native_order.size(); ++i) {
         auto &binding = trip.get_cdev_at_index(i);
@@ -162,6 +162,15 @@ static bool qualified(cthd_zone &zone) {
 int main(int argc, char **argv) {
     require(argc == 2, "case required");
     const std::string name = argv[1];
+    // The expected policy is selected by the test case, never inferred from
+    // the XML under test. A stale 90C XML must fail the 75C qualification.
+    const bool energy_case = name == "qualified75";
+    const unsigned expected_target = energy_case ? 75000 : 90000;
+    const unsigned below_target = energy_case ? 74000 : 89000;
+    const unsigned hot_reading = energy_case ? 76000 : 92000;
+    const unsigned held_reading = energy_case ? 73000 : 89000;
+    const unsigned hysteresis_boundary = energy_case ? 72000 : 87000;
+    const unsigned released_reading = energy_case ? 71000 : 86999;
     // stdin is a bounded, typed parse of the repository-generated XML. The
     // libxml2 parser is doubled; no hand-authored temperature or binding list
     // replaces the product XML in successful cases.
@@ -171,6 +180,9 @@ int main(int argc, char **argv) {
     std::string type, control;
     require(bool(std::cin >> ceiling >> floor >> trip.sensor_type >> trip.temperature
                  >> trip.hyst >> type >> control >> count), "invalid XML mapping input");
+    if (energy_case)
+        require(ceiling == 35000000 && floor == 17500000,
+                "target75 XML did not select the 35W paired cooling range");
     require(count <= 32, "unbounded XML mapping");
     require(type == "passive" && control == "SEQUENTIAL", "wrong XML trip/control type");
     for (unsigned i = 0; i < count; ++i) {
@@ -221,14 +233,16 @@ int main(int argc, char **argv) {
     }
     // This common gate is intentionally also used by mutated XML tests: an
     // old95 or dropped-binding regression must fail before hardware semantics.
-    require(activated && qualified(zone), "target90 native binding qualification failed");
+    require(activated && qualified(zone, expected_target),
+            energy_case ? "target75 native binding qualification failed"
+                        : "target90 native binding qualification failed");
     auto &passive = zone.passive();
     bool reset = false;
-    require(!passive.thd_trip_point_check(8, 92000, PREF_ENERGY_CONSERVE, &reset),
+    require(!passive.thd_trip_point_check(8, hot_reading, PREF_ENERGY_CONSERVE, &reset),
             "wrong sensor unexpectedly triggered passive trip");
     require(rapl.get_curr_state() == ceiling && pstate.writes == 0,
             "wrong sensor changed cooling devices");
-    require(passive.thd_trip_point_check(7, 89000, PREF_ENERGY_CONSERVE, &reset),
+    require(passive.thd_trip_point_check(7, below_target, PREF_ENERGY_CONSERVE, &reset),
             "matching sensor failed below threshold");
     require(rapl.get_curr_state() == ceiling && pstate.writes == 0,
             "below-target reading activated cooling");
@@ -241,13 +255,13 @@ int main(int argc, char **argv) {
     std::vector<time_t> actions;
     for (int i = 0; i < 40 && !rapl.in_max_state(); ++i) {
         const int before = rapl.get_curr_state();
-        require(passive.thd_trip_point_check(7, 92000, PREF_ENERGY_CONSERVE, &reset),
+        require(passive.thd_trip_point_check(7, hot_reading, PREF_ENERGY_CONSERVE, &reset),
                 "matching sensor rejected hot reading");
         const int after = rapl.get_curr_state();
         require(after >= floor && after <= ceiling, "RAPL state exceeded paired range");
         if (after != before) actions.push_back(fixture_seconds);
         if (cadence_case && !rapl.in_max_state()) {
-            require(passive.thd_trip_point_check(7, 92000, PREF_ENERGY_CONSERVE, &reset),
+            require(passive.thd_trip_point_check(7, hot_reading, PREF_ENERGY_CONSERVE, &reset),
                     "same-second hot observation rejected");
             require(rapl.get_curr_state() == after,
                     "native debounce failed to suppress repeat action in same second");
@@ -255,7 +269,10 @@ int main(int argc, char **argv) {
         require(pstate.writes == 0, "SEQUENTIAL activated next device before RAPL floor");
         fixture_seconds += interval;
     }
-    require(actions.size() >= 3, "insufficient native controller actions to prove cadence");
+    // The preserved native step reaches the narrower 35W/17.5W range sooner;
+    // the 55W cadence cases still require at least three distinct actions.
+    require(actions.size() >= (energy_case ? 2U : 3U),
+            "insufficient native controller actions within the configured range");
     if (cadence_case) {
         for (unsigned i = 1; i < actions.size(); ++i)
             require(actions[i] - actions[i-1] == expected_debounce + 1,
@@ -267,17 +284,18 @@ int main(int argc, char **argv) {
     require(rapl.in_max_state() && rapl.get_curr_state() == floor,
             "actual RAPL did not reach paired floor");
     require(pstate.writes == 0, "SEQUENTIAL activated next device before RAPL floor");
-    require(passive.thd_trip_point_check(7, 92000, PREF_ENERGY_CONSERVE, &reset),
+    require(passive.thd_trip_point_check(7, hot_reading, PREF_ENERGY_CONSERVE, &reset),
             "sequential escalation rejected");
     require(pstate.writes == 1 && pstate.get_curr_state() > 0,
             "actual trip did not escalate to native intel_pstate");
     require(powerclamp.writes == 0 && cpufreq.writes == 0 && processor.writes == 0,
             "SEQUENTIAL activated later devices too early");
-    // Within the 3C hysteresis band, neither 89C nor exactly 87C may release.
+    // Both a point inside the 3C hysteresis band and its exact lower boundary
+    // must retain cooling: 73/72C for the energy policy, 89/87C for legacy.
     const int held_pstate = pstate.get_curr_state();
     const auto held_rapl_writes = rapl.hardware().writes.size();
     const int held_pstate_writes = pstate.writes;
-    for (const auto reading : {89000, 87000}) {
+    for (const auto reading : {held_reading, hysteresis_boundary}) {
         fixture_seconds += 3;
         require(passive.thd_trip_point_check(7, reading, PREF_ENERGY_CONSERVE, &reset),
                 "hysteresis-band observation rejected");
@@ -286,12 +304,13 @@ int main(int argc, char **argv) {
                 && pstate.writes == held_pstate_writes,
                 "cooling released inside hysteresis band or at exact boundary");
     }
-    // Below 87C, release the most recently active device first, then RAPL.
+    // Below the hysteresis boundary, release the most recently active device
+    // first, then RAPL.
     // The native RAPL release must restore the configured ceiling, never the
     // unqualified 140 W power-on value retained by the sysfs double.
     for (int i = 0; i < 40 && (pstate.get_curr_state() || rapl.get_curr_state() != ceiling); ++i) {
         fixture_seconds += 1;
-        require(passive.thd_trip_point_check(7, 86999, PREF_ENERGY_CONSERVE, &reset),
+        require(passive.thd_trip_point_check(7, released_reading, PREF_ENERGY_CONSERVE, &reset),
                 "cool reading failed to release native cooling");
         require(rapl.get_curr_state() >= floor && rapl.get_curr_state() <= ceiling,
                 "release escaped configured RAPL range");
@@ -302,5 +321,7 @@ int main(int argc, char **argv) {
         if (write.key == "constraint_0_power_limit_uw" && write.status > 0)
             require(write.value >= floor && write.value <= ceiling,
                     "actual RAPL sysfs write exceeded qualified range");
+    if (energy_case)
+        std::cout << "target75: cooling and release stayed within 17500000..35000000 uW\n";
     return 0;
 }

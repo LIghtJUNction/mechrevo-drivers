@@ -149,6 +149,20 @@ class ThermaldTargetRuntime(unittest.TestCase):
     def test_generated_target90_xml_replaces_passive95_preserves_active_and_escalates_native_order(self):
         self.run_case()
 
+    def test_generated_target75_at35w_cools_holds_hysteresis_and_restores_user_ceiling(self):
+        root = ET.fromstring(POWER.PowerController.xml(35_000_000, 'ENERGY_CONSERVE', 75, 1))
+        result = self.run_case('qualified75', root)
+        self.assertIn('target75: cooling and release stayed within 17500000..35000000 uW',
+                      result.stdout)
+
+    def test_stale90_and_zero_hysteresis_cannot_pass_target75_native_qualification(self):
+        for field, value in (('Temperature', '90000'), ('Hyst', '0')):
+            with self.subTest(field=field):
+                root = ET.fromstring(POWER.PowerController.xml(35_000_000, 'ENERGY_CONSERVE', 75, 1))
+                root.find('./Platform/ThermalZones/ThermalZone/TripPoints/TripPoint/' + field).text = value
+                result = self.run_case('qualified75', root, expected=1)
+                self.assertIn('target75 native binding qualification failed', result.stderr)
+
     def test_one_second_platform_polling_preserves_native_trip_and_controller_behavior(self):
         root = ET.fromstring(POWER.PowerController.xml(55_000_000, 'ENERGY_CONSERVE', 90, 1))
         self.assertEqual(root.findtext('./Platform/PollingInterval'), '1')
