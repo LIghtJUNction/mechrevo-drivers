@@ -11,6 +11,7 @@ typedef uint16_t u16;
 typedef uint32_t u32;
 struct uniwill_device_features_t {
     bool uniwill_has_universal_ec_fan_control;
+    bool uniwill_has_unclamped_fan_control;
     bool uniwill_custom_profile_mode_needed;
 };
 static struct uniwill_device_features_t uniwill_device_features;
@@ -183,6 +184,7 @@ static void reset(bool universal)
     fault_status = -ETIMEDOUT;
     read_failures = write_failures = mismatch_reads = last_error = 0;
     uniwill_device_features.uniwill_has_universal_ec_fan_control = universal;
+    uniwill_device_features.uniwill_has_unclamped_fan_control = false;
     uniwill_device_features.uniwill_custom_profile_mode_needed = false;
     universal_fan_manual_active = legacy_fan_mode_override_blocked = false;
     fans_initialized = direct_fan_control_started = false;
@@ -505,6 +507,24 @@ int main(int argc, char **argv)
                 assert_cached(fan ? 83 : mapped, fan ? mapped : 97);
                 assert(schedules == 0 && !direct_fan_control_started);
             }
+        }
+    } else if (strcmp(test, "unclamped_speeds") == 0) {
+        for (u32 fan = 0; fan < 2; ++fan) {
+            for (int speed = 0; speed <= 200; ++speed) {
+                reset(true); fans_initialized = true; ec[0x0751] = 0x11;
+                uniwill_device_features.uniwill_has_unclamped_fan_control = true;
+                /* Zero and one retain the existing EC stop encoding. */
+                u8 mapped = speed == 0 ? 1 : speed;
+                assert(uw_set_fan(fan, speed) == 0 && reads == 1 && writes == 2);
+                const u16 addresses[] = {fan ? 0x0f50 : 0x0f20, fan ? 0x1809 : 0x1804};
+                const u8 values[] = {mapped, mapped}; check_writes(addresses, values, 2);
+                assert_cached(fan ? 83 : mapped, fan ? mapped : 97);
+                assert(schedules == 0 && !direct_fan_control_started);
+            }
+            reset(true); fans_initialized = true; ec[0x0751] = 0x40;
+            uniwill_device_features.uniwill_has_unclamped_fan_control = true;
+            assert((int)uw_set_fan(fan, 10) == -EBUSY && writes == 0);
+            assert((int)uw_set_fan(fan, 201) == -EINVAL && writes == 0);
         }
     } else if (strcmp(test, "fan_invalid") == 0) {
         for (int universal = 0; universal <= 1; ++universal) {

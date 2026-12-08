@@ -19,6 +19,7 @@ struct uniwill_device_features_t {
 	bool uniwill_has_mini_led_local_dimming;
 	bool uniwill_has_double_pl4;
 	bool uniwill_has_universal_ec_fan_control;
+	bool uniwill_has_unclamped_fan_control;
 	bool uniwill_custom_profile_mode_needed;
 	bool uniwill_profile_v1_two_profs;
 	bool uniwill_profile_v1_three_profs;

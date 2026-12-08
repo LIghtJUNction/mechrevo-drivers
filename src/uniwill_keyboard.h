@@ -2000,6 +2000,16 @@ struct uniwill_device_features_t *uniwill_get_device_features(void)
 	}
 
 
+	/* Only this MECHREVO firmware/project uses the low-duty policy.
+	 * Do not advertise it after an incomplete probe or on other models. */
+	uw_feats->uniwill_has_unclamped_fan_control =
+		feats_loaded && uw_feats->uniwill_has_universal_ec_fan_control &&
+		uw_feats->model == 0x10 &&
+		dmi_match(DMI_SYS_VENDOR, "MECHREVO") &&
+		dmi_match(DMI_PRODUCT_NAME, "Kuangshi16Pro Series GM6PX0X") &&
+		dmi_match(DMI_BOARD_NAME, "GM6PX0X") &&
+		dmi_match(DMI_BIOS_VERSION, "N.1.09MRO07");
+
 	if (feats_loaded)
 		pr_debug("feats loaded\n");
 	else
@@ -2609,11 +2619,15 @@ static u32 uw_set_fan_locked(u32 fan_index, u8 fan_speed)
 			else
 				addr_for_fan = addr_gpu_custom_fan_table_fan_speed;
 
-			// Don't allow vallues between fan-off and minimum fan-on-speed
-			if (fan_speed < FAN_ON_MIN_SPEED_PERCENT * NB02_FAN_SPEED_MAX / 2 / 100)
-				fan_speed = 0;
-			else if (fan_speed < FAN_ON_MIN_SPEED_PERCENT * NB02_FAN_SPEED_MAX / 100)
-				fan_speed = FAN_ON_MIN_SPEED_PERCENT * NB02_FAN_SPEED_MAX / 100;
+			/* The GM6PX0X firmware-specific policy allows low nonzero
+			 * requests without the generic 25% clamp. Retain the
+			 * upstream policy for every other universal EC device. */
+			if (!uw_feats->uniwill_has_unclamped_fan_control) {
+				if (fan_speed < FAN_ON_MIN_SPEED_PERCENT * NB02_FAN_SPEED_MAX / 2 / 100)
+					fan_speed = 0;
+				else if (fan_speed < FAN_ON_MIN_SPEED_PERCENT * NB02_FAN_SPEED_MAX / 100)
+					fan_speed = FAN_ON_MIN_SPEED_PERCENT * NB02_FAN_SPEED_MAX / 100;
+			}
 
 			if (fan_speed == 0) {
 				// Avoid hard coded EC behaviour: Setting fan speed = 0x00 spins the fan up

@@ -91,6 +91,9 @@ class UniwillFeatureBinding(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_minimum_reports_matching_qualified_driver_policy(self):
+        self.check_case("fan_minimum_policy")
+
     def test_unbound_model_and_profile_queries_do_not_copy_or_touch_ec(self):
         self.check_case("unbound_metadata")
 

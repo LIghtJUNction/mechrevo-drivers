@@ -76,6 +76,9 @@ class UniwillFanRuntime(unittest.TestCase):
                                 preexec_fn=disable_core_dumps)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_qualified_universal_low_duty_requests_are_not_clamped(self):
+        self.check_case("unclamped_speeds")
+
     def test_legacy_successful_pair_recovery_updates_both_pending_pm_targets(self):
         self.check_case("legacy_sync_pending_pair")
 

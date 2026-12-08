@@ -770,14 +770,11 @@ static long uniwill_ioctl_interface(struct file *file, unsigned int cmd, unsigne
 			copy_result = copy_to_user((void *) arg, &result, sizeof(result));
 			break;
 		case R_UW_FANS_MIN_SPEED:
-			/*result = uw_feats->uniwill_has_universal_ec_fan_control? 1 : 0;
-			if (result == 1) {
-				result = 20;
-			}
-			else if (result == 0) {
-				result = 0;
-			}*/
-			result = FAN_ON_MIN_SPEED_PERCENT;
+			/* Zero means no artificial percentage floor, not a
+			 * guarantee that the motor spins at every low duty. */
+			result = uw_feats && uw_feats->uniwill_has_universal_ec_fan_control &&
+				uw_feats->uniwill_has_unclamped_fan_control ?
+				0 : FAN_ON_MIN_SPEED_PERCENT;
 			copy_result = copy_to_user((void *) arg, &result, sizeof(result));
 			break;
 		case R_UW_TDP0:

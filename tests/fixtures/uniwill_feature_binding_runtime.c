@@ -320,6 +320,22 @@ static void independent_commands(void)
 	no_hardware_or_binding();
 }
 
+static void fan_minimum_policy(void)
+{
+    u32 value = 999;
+    assert(IOCTL(R_UW_FANS_MIN_SPEED, value) == 0 && value == FAN_ON_MIN_SPEED_PERCENT);
+    uw_feats = &features;
+    features.uniwill_has_universal_ec_fan_control = true;
+    assert(IOCTL(R_UW_FANS_MIN_SPEED, value) == 0 && value == FAN_ON_MIN_SPEED_PERCENT);
+    features.uniwill_has_unclamped_fan_control = true;
+    assert(IOCTL(R_UW_FANS_MIN_SPEED, value) == 0 && value == 0);
+    features.uniwill_has_universal_ec_fan_control = false;
+    assert(IOCTL(R_UW_FANS_MIN_SPEED, value) == 0 && value == FAN_ON_MIN_SPEED_PERCENT);
+    assert(IOCTL(R_UW_FANS_OFF_AVAILABLE, value) == 0 && value == 1);
+    output_fault = 1;
+    assert(IOCTL(R_UW_FANS_MIN_SPEED, value) == -EFAULT);
+}
+
 static void unknown_commands(void)
 {
 	u32 value = 0xdeadbeef;
@@ -492,6 +508,7 @@ int main(int argc, char **argv)
 	CASE(unbound_validation)
 	CASE(unbound_copy_faults)
 	CASE(independent_commands)
+	CASE(fan_minimum_policy)
 	CASE(unknown_commands)
 	CASE(identify_absent)
 	CASE(identify_not_ready)
