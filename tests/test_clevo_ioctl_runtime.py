@@ -40,11 +40,6 @@ class ClevoIoctlRuntime(unittest.TestCase):
         # Use the actual public ioctl header and actual firmware command and fan
         # constants; only the kernel service implementations are mocked.
         constants = re.findall(r"(?m)^#define CLEVO_CMD_\w+[^\n]*$", interfaces)
-        for name in ("NB01_FAN_SPEED_MAX", "FAN_ON_MIN_SPEED_PERCENT"):
-            match = re.search(r"(?m)^#define " + name + r"\s+[^\n]*$", io)
-            if not match:
-                raise AssertionError("Missing driver constant: " + name)
-            constants.append(match.group())
         fixture = (ROOT / "tests/fixtures/clevo_ioctl_runtime.c").read_text()
         fixture = fixture.replace("/* @DRIVER_CONSTANTS@ */", "\n".join(constants))
         fixture = fixture.replace("/* @DRIVER_CLEVO_IOCTL@ */", function(io, "clevo_ioctl_interface"))

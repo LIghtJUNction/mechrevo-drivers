@@ -50,9 +50,6 @@ class UniwillFeatureBinding(unittest.TestCase):
             if not declaration:
                 raise AssertionError("Missing real driver type: " + name)
             types.append(declaration.group())
-        constant = re.search(r"(?m)^#define FAN_ON_MIN_SPEED_PERCENT\s+.+$", source)
-        if not constant:
-            raise AssertionError("Missing fan minimum speed constant")
         names = (
             "uw_identify_locked", "uniwill_identify",
             "uw_ensure_identified", "uw_features_ready",
@@ -64,7 +61,7 @@ class UniwillFeatureBinding(unittest.TestCase):
         fixture = (ROOT / "tests/fixtures/uniwill_feature_binding_runtime.c").read_text()
         fixture = fixture.replace("/* @REAL_INTERFACE_TYPES@ */", "\n\n".join(types))
         fixture = fixture.replace("/* @REAL_DRIVER_FUNCTIONS@ */", "\n\n".join(
-            [constant.group()] + [function(source, name) for name in names]
+            [function(source, name) for name in names]
         ))
         unit = path / "runtime.c"
         unit.write_text(fixture)

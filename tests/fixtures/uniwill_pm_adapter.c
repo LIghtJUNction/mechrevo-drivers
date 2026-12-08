@@ -15,7 +15,6 @@ typedef uint16_t u16;
 typedef uint32_t u32;
 struct uniwill_device_features_t {
     bool uniwill_has_universal_ec_fan_control;
-    bool uniwill_has_unclamped_fan_control;
     bool uniwill_custom_profile_mode_needed;
     bool uniwill_profile_v1;
 };

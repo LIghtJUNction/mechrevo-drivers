@@ -89,10 +89,22 @@ int main(void)
         assert(enable_store[i](&dev, NULL, "2", 1) == -EIO);
         fw_error = 0;
     }
-    assert(fan1_pwm_store(&dev, NULL, "15", 2) == 2 && written_speed == 0);
-    assert(fan1_pwm_store(&dev, NULL, "32", 2) == 2 && written_speed == 63);
-    assert(fan2_pwm_store(&dev, NULL, "255", 3) == 3);
-    assert(written_index == 1 && written_speed == 255);
+    ssize_t (*store[])(struct device *, struct device_attribute *, const char *, size_t) = {
+        fan1_pwm_store, fan2_pwm_store
+    };
+    for (unsigned fan = 0; fan < ARRAY_SIZE(store); ++fan) {
+        for (unsigned pwm = 0; pwm <= 255; ++pwm) {
+            int len = snprintf(buffer, sizeof(buffer), "%u", pwm);
+            int before = write_calls;
+            assert(store[fan](&dev, NULL, buffer, len) == len);
+            assert(write_calls == before + 1 && written_index == (int)fan && written_speed == pwm);
+        }
+        int before = write_calls;
+        assert(store[fan](&dev, NULL, "256", 3) == -EINVAL && write_calls == before);
+        fw_error = -EIO;
+        assert(store[fan](&dev, NULL, "15", 2) == -EIO);
+        fw_error = 0;
+    }
 
     assert(fan_control_is_visible(&dev.kobj, &attr, 0) == 0644);
     assert(fan_control_is_visible(&dev.kobj, &attr, 2) == 0);

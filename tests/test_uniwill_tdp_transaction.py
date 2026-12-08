@@ -28,8 +28,7 @@ class UniwillTdpTransaction(unittest.TestCase):
             r"static int uniwill_keyboard_remove\([^\n]*\)\n#else\n"
             r"(static void uniwill_keyboard_remove\([^\n]*\))\n#endif", r"\1", keyboard)
         constants = []
-        for source, name in ((keyboard, "FAN_ON_MIN_SPEED_PERCENT"),
-                             (interfaces, "NB02_FAN_SPEED_MAX"),
+        for source, name in ((interfaces, "NB02_FAN_SPEED_MAX"),
                              (interfaces, "UW_EC_REG_CUSTOM_PROFILE")):
             match = re.search(r"(?m)^#define " + name + r"\s+.+$", source)
             if not match:

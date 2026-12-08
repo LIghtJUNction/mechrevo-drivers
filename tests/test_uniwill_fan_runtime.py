@@ -39,8 +39,7 @@ class UniwillFanRuntime(unittest.TestCase):
         keyboard = (ROOT / "src/uniwill_keyboard.h").read_text()
         interfaces = (ROOT / "src/uniwill_interfaces.h").read_text()
         constants = []
-        for source, name in ((keyboard, "FAN_ON_MIN_SPEED_PERCENT"),
-                             (interfaces, "NB02_FAN_SPEED_MAX"),
+        for source, name in ((interfaces, "NB02_FAN_SPEED_MAX"),
                              (interfaces, "UW_EC_REG_CUSTOM_PROFILE")):
             match = re.search(r"(?m)^#define " + name + r"\s+.+$", source)
             if not match:
@@ -75,9 +74,6 @@ class UniwillFanRuntime(unittest.TestCase):
         result = subprocess.run([str(self.binary), case], text=True, capture_output=True, timeout=10,
                                 preexec_fn=disable_core_dumps)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-
-    def test_qualified_universal_low_duty_requests_are_not_clamped(self):
-        self.check_case("unclamped_speeds")
 
     def test_legacy_successful_pair_recovery_updates_both_pending_pm_targets(self):
         self.check_case("legacy_sync_pending_pair")

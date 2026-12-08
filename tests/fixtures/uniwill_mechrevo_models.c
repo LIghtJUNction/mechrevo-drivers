@@ -61,8 +61,7 @@ static int unavailable(bool *value) { *value = false; return 0; }
 #define uw_has_charging_profile unavailable
 #define uw_has_mini_led_local_dimming unavailable
 #define uw_has_hidden_bios_options unavailable
-static int universal_fan_capability;
-static int has_universal_ec_fan_control(void) { return universal_fan_capability; }
+static int has_universal_ec_fan_control(void) { return 0; }
 /* @TABLES@ */
 /* @PRODUCTION@ */
 static void detect(const char *vendor, const char *board, const char *sku)
@@ -80,7 +79,6 @@ static void reset(void)
     group_calls = group_error = 0;
     uw_ac_auto_boot_loaded = uw_usb_powershare_loaded = false;
     double_pl4 = false;
-    universal_fan_capability = 0;
     dmi[3] = dmi[4] = NULL;
     memset(ec, 0, sizeof(ec));
 }
@@ -422,33 +420,10 @@ static void settings_init(void)
         assert(!*loaded && reads == 1 && group_calls == 1 && writes == 0);
     }
 }
-static void fan_floor_identity(void)
-{
-    for (int mismatch = 0; mismatch <= 7; mismatch++) {
-        reset();
-        const char *vendor = mismatch == 1 ? "OTHER" : "MECHREVO";
-        const char *board = mismatch == 2 ? "GM6PX0Y" : "GM6PX0X";
-        dmi[3] = mismatch == 3 ? "Other Series" : "Kuangshi16Pro Series GM6PX0X";
-        dmi[4] = mismatch == 4 ? "N.1.09MRO08" : "N.1.09MRO07";
-        ec[0x0740] = mismatch == 5 ? 0x11 : 0x10;
-        universal_fan_capability = mismatch == 6 ? 0 : mismatch == 7 ? -EIO : 1;
-        detect(vendor, board, NULL);
-        assert(uw_feats->uniwill_has_unclamped_fan_control == (mismatch == 0));
-    }
-    reset(); dmi[3] = "Kuangshi16Pro Series GM6PX0X";
-    dmi[4] = "N.1.09MRO07"; ec[0x0740] = 0x10;
-    universal_fan_capability = 1; read_error = -EIO;
-    detect("MECHREVO", "GM6PX0X", NULL);
-    assert(!uw_feats_loaded && !uw_feats->uniwill_has_unclamped_fan_control);
-    read_error = 0;
-    assert(uniwill_get_device_features()->uniwill_has_unclamped_fan_control);
-}
-
 int main(int argc, char **argv)
 {
     assert(argc == 2);
-    if (!strcmp(argv[1], "fan_floor_identity")) fan_floor_identity();
-    else if (!strcmp(argv[1], "gx4hrxl")) gx4hrxl();
+    if (!strcmp(argv[1], "gx4hrxl")) gx4hrxl();
     else if (!strcmp(argv[1], "jiaolong")) jiaolong();
     else if (!strcmp(argv[1], "tdp_encoding")) tdp_encoding();
     else if (!strcmp(argv[1], "identity")) identity();

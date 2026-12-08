@@ -306,7 +306,7 @@ static void independent_commands(void)
 	u32 value = 0;
 	char text[32];
 	assert(IOCTL(R_UW_FANS_OFF_AVAILABLE, value) == 0 && value == 1);
-	assert(IOCTL(R_UW_FANS_MIN_SPEED, value) == 0 && value == FAN_ON_MIN_SPEED_PERCENT);
+	assert(IOCTL(R_UW_FANS_MIN_SPEED, value) == 0 && value == 0);
 	assert(IOCTL(R_MOD_VERSION, text) == 0 && strcmp(text, "binding-test") == 0);
 	assert(IOCTL(R_UW_HW_IF_STR, text) == 0 && text[0] == '\0');
 	interface_status = 0;
@@ -323,14 +323,12 @@ static void independent_commands(void)
 static void fan_minimum_policy(void)
 {
     u32 value = 999;
-    assert(IOCTL(R_UW_FANS_MIN_SPEED, value) == 0 && value == FAN_ON_MIN_SPEED_PERCENT);
+    assert(IOCTL(R_UW_FANS_MIN_SPEED, value) == 0 && value == 0);
     uw_feats = &features;
     features.uniwill_has_universal_ec_fan_control = true;
-    assert(IOCTL(R_UW_FANS_MIN_SPEED, value) == 0 && value == FAN_ON_MIN_SPEED_PERCENT);
-    features.uniwill_has_unclamped_fan_control = true;
     assert(IOCTL(R_UW_FANS_MIN_SPEED, value) == 0 && value == 0);
     features.uniwill_has_universal_ec_fan_control = false;
-    assert(IOCTL(R_UW_FANS_MIN_SPEED, value) == 0 && value == FAN_ON_MIN_SPEED_PERCENT);
+    assert(IOCTL(R_UW_FANS_MIN_SPEED, value) == 0 && value == 0);
     assert(IOCTL(R_UW_FANS_OFF_AVAILABLE, value) == 0 && value == 1);
     output_fault = 1;
     assert(IOCTL(R_UW_FANS_MIN_SPEED, value) == -EFAULT);

@@ -19,7 +19,6 @@ struct uniwill_device_features_t {
 	bool uniwill_has_mini_led_local_dimming;
 	bool uniwill_has_double_pl4;
 	bool uniwill_has_universal_ec_fan_control;
-	bool uniwill_has_unclamped_fan_control;
 	bool uniwill_custom_profile_mode_needed;
 	bool uniwill_profile_v1_two_profs;
 	bool uniwill_profile_v1_three_profs;
@@ -338,7 +337,7 @@ int main(int argc, char **argv)
 		features.model = 42;
 		assert(IOCTL(R_UW_MODEL_ID, value) == 0 && value == 42);
 		assert(IOCTL(R_UW_FANS_OFF_AVAILABLE, value) == 0 && value == 1);
-		assert(IOCTL(R_UW_FANS_MIN_SPEED, value) == 0 && value == 25);
+		assert(IOCTL(R_UW_FANS_MIN_SPEED, value) == 0 && value == 0);
 		assert(IOCTL(R_UW_PROFS_AVAILABLE, value) == 0 && value == 0);
 		features.uniwill_profile_v1_two_profs = true;
 		assert(IOCTL(R_UW_PROFS_AVAILABLE, value) == 0 && value == 2);

@@ -168,7 +168,6 @@ struct uniwill_device_features_t {
 	bool uniwill_has_charging_prio;
 	bool uniwill_has_charging_profile;
 	bool uniwill_has_universal_ec_fan_control;
-	bool uniwill_has_unclamped_fan_control;
 	bool uniwill_has_double_pl4;
 	bool uniwill_has_ac_auto_boot;
 	bool uniwill_has_usb_powershare;

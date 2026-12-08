@@ -32,8 +32,7 @@ class UniwillPMAdapter(unittest.TestCase):
             r'(static void uniwill_keyboard_remove\([^\n]*\))\n#endif', r'\1', keyboard)
         interfaces = (ROOT / 'src/uniwill_interfaces.h').read_text()
         constants = []
-        for source, name in ((keyboard, 'FAN_ON_MIN_SPEED_PERCENT'),
-                             (interfaces, 'NB02_FAN_SPEED_MAX')):
+        for source, name in ((interfaces, 'NB02_FAN_SPEED_MAX'),):
             constants.append(re.search(r'(?m)^#define ' + name + r'\s+.+$', source).group())
         start = keyboard.index('static u8 direct_fan_control_current_value_fan0')
         end = keyboard.index('static u8 uniwill_touchp_toggle_seq', start)

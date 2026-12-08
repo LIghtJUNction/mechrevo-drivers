@@ -40,10 +40,7 @@ class UniwillRuntime(unittest.TestCase):
         keyboard = (source_root / "src/uniwill_keyboard.h").read_text()
         io = (source_root / "src/tuxedo_io/tuxedo_io.c").read_text()
         interfaces = (source_root / "src/uniwill_interfaces.h").read_text()
-        fan_constant = re.search(r"(?m)^#define FAN_ON_MIN_SPEED_PERCENT\s+.+$", io)
-        if not fan_constant:
-            raise AssertionError("Missing fan minimum speed definition")
-        functions = [fan_constant.group(), function(keyboard, "uw_mini_led_local_dimming_init")]
+        functions = [function(keyboard, "uw_mini_led_local_dimming_init")]
         # Baseline sensitivity runs use the same fixture against the prior
         # source. New private helpers are absent there, rather than mocked.
         for name in ("uw_get_performance_profile_count", "uw_apply_performance_profile_v1"):

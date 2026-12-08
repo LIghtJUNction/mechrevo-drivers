@@ -277,23 +277,14 @@ static void positive_status(void)
 	assert(method_calls == 2 && methods[1] == CLEVO_CMD_SET_WEBCAM_SW && uniwill_calls == 0);
 }
 
-static u32 mapped_speed(u32 value)
-{
-	const u32 half_minimum = FAN_ON_MIN_SPEED_PERCENT * NB01_FAN_SPEED_MAX / 2 / 100;
-	const u32 minimum = FAN_ON_MIN_SPEED_PERCENT * NB01_FAN_SPEED_MAX / 100;
-	return value < half_minimum ? 0 : value < minimum ? minimum : value;
-}
-
 static void fan_mapping(void)
 {
 	for (unsigned int position = 0; position < 3; ++position)
 		for (u32 speed = 0; speed <= 255; ++speed) {
-			/* Other two fans stay above the minimum and have distinct bytes.
+			/* All three bytes must pass through unchanged.
 			 * The fourth input byte must retain its existing ignored behavior. */
 			u32 value = (0xabf0c080 & ~(0xffu << (position * 8))) | (speed << (position * 8));
-			u32 expected = 0;
-			for (unsigned int fan = 0; fan < 3; ++fan)
-				expected |= mapped_speed((value >> (fan * 8)) & 0xff) << (fan * 8);
+			u32 expected = value & 0xffffff;
 			reset();
 			assert(ioctl_value(W_CL_FANSPEED, &value) == 0);
 			assert(method_calls == 1 && methods[0] == CLEVO_CMD_SET_FANSPEED_VALUE);

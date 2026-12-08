@@ -25,8 +25,42 @@ static void check_version(u8 major, u8 minor, bool one_register, bool expects_rp
     assert(data->write_rpm == expects_rpm);
     free(data);
 }
+static void check_low_targets(void)
+{
+    const struct { int (*write)(u8); u16 start; unsigned max, hot; } table[] = {
+        {write_fan1_rpm, 0x02d0, 54, 15},
+        {write_fan2_rpm, 0x0250, 54, 15},
+        {write_fan1_duty_ranges, 0x02c1, 184, 51},
+        {write_fan2_duty, 0x0241, 184, 51},
+    };
+    for (unsigned i = 0; i < ARRAY_SIZE(table); ++i) {
+        for (unsigned v = 0; v <= 255; ++v) {
+            int before = writes;
+            if (v > table[i].max) {
+                assert(table[i].write(v) == -EINVAL && writes == before);
+                continue;
+            }
+            assert(table[i].write(v) == 0 && writes == before + 9);
+            for (unsigned offset = 0; offset < 7; ++offset)
+                assert(registers[table[i].start + offset] == v);
+            unsigned hot = v < table[i].hot ? table[i].hot : v;
+            assert(registers[table[i].start + 7] == hot);
+            assert(registers[table[i].start + 8] == hot);
+        }
+    }
+    for (unsigned v = 0; v <= 255; ++v) {
+        int before = writes;
+        if (v > 184)
+            assert(write_fan1_duty_onereg(v) == -EINVAL && writes == before);
+        else
+            assert(write_fan1_duty_onereg(v) == 0 && writes == before + 1 &&
+                   registers[0x1809] == v);
+    }
+}
+
 int main(void)
 {
+    check_low_targets();
     check_version(8, 99, false, true);
     check_version(9, 9, false, true);
     check_version(9, 10, false, false);

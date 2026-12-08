@@ -49,9 +49,6 @@ MODULE_ALIAS("wmi:" UNIWILL_WMI_MGMT_GUID_BA);
 MODULE_ALIAS("wmi:" UNIWILL_WMI_MGMT_GUID_BB);
 MODULE_ALIAS("wmi:" UNIWILL_WMI_MGMT_GUID_BC);
 
-#define NB01_FAN_SPEED_MAX 0xff
-#define FAN_ON_MIN_SPEED_PERCENT 25
-
 // Initialized in module init, global for ioctl interface
 static u32 id_check_clevo;
 static u32 id_check_uniwill;
@@ -375,7 +372,6 @@ static long clevo_ioctl_interface(struct file *file, unsigned int cmd, unsigned 
 	int status;
 	u32 copy_result = 0;
 	u32 argument = (u32) arg;
-	int i;
 
 	u32 clevo_arg;
 
@@ -439,17 +435,8 @@ static long clevo_ioctl_interface(struct file *file, unsigned int cmd, unsigned 
 			if (copy_result)
 				return -EFAULT;
 
-			// Don't allow vallues between fan-off and minimum fan-on-speed
-			u8 fanspeeds[3] = { argument & 0xff, argument >> 8 & 0xff, argument >> 16 & 0xff };
-			for (i = 0; i < 3; ++i) {
-				if (fanspeeds[i] < FAN_ON_MIN_SPEED_PERCENT * NB01_FAN_SPEED_MAX / 2 / 100)
-					fanspeeds[i] = 0;
-				else if (fanspeeds[i] < FAN_ON_MIN_SPEED_PERCENT * NB01_FAN_SPEED_MAX / 100)
-					fanspeeds[i] = FAN_ON_MIN_SPEED_PERCENT * NB01_FAN_SPEED_MAX / 100;
-			}
-			argument = fanspeeds[0];
-			argument |= fanspeeds[1] << 8;
-			argument |= fanspeeds[2] << 16;
+			/* Preserve all three requested duty bytes; the high byte is unused. */
+			argument &= 0x00ffffff;
 
 			status = clevo_evaluate_method(CLEVO_CMD_SET_FANSPEED_VALUE, argument, &result);
 			if (status)
@@ -772,9 +759,7 @@ static long uniwill_ioctl_interface(struct file *file, unsigned int cmd, unsigne
 		case R_UW_FANS_MIN_SPEED:
 			/* Zero means no artificial percentage floor, not a
 			 * guarantee that the motor spins at every low duty. */
-			result = uw_feats && uw_feats->uniwill_has_universal_ec_fan_control &&
-				uw_feats->uniwill_has_unclamped_fan_control ?
-				0 : FAN_ON_MIN_SPEED_PERCENT;
+			result = 0;
 			copy_result = copy_to_user((void *) arg, &result, sizeof(result));
 			break;
 		case R_UW_TDP0:

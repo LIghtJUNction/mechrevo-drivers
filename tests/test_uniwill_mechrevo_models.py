@@ -82,9 +82,6 @@ class MechrevoModels(unittest.TestCase):
                                         timeout=10, preexec_fn=no_core)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_low_duty_policy_requires_exact_identity_project_and_complete_probe(self):
-        self.check_case("fan_floor_identity")
-
     def test_gx4hrxl_modes_preserve_other_bits_and_do_not_enable_tdp(self):
         self.check_case('gx4hrxl')
 

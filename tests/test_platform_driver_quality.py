@@ -201,7 +201,9 @@ class PlatformDriverQualityTests(unittest.TestCase):
         text = source("src/tuxedo_nb05/tuxedo_nb05_fan_control.c")
         header = source("src/tuxedo_nb05/tuxedo_nb05_ec.h")
         names = ("read_fan1_duty_ranges", "read_fan1_duty_onereg",
-                 "read_fan2_duty", "write_fan1_enable_ranges",
+                 "read_fan2_duty", "write_fan1_rpm", "write_fan2_rpm",
+                 "write_fan1_duty_ranges", "write_fan1_duty_onereg", "write_fan2_duty",
+                 "write_fan1_enable_ranges",
                  "write_fan1_enable_onereg", "write_fan2_enable",
                  "fan1_pwm_show", "fan2_pwm_show",
                  "fan1_pwm_enable_store", "fan2_pwm_enable_store",
