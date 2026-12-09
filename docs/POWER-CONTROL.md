@@ -58,6 +58,32 @@ RAPL 的后台循环。原生控制依据：
 [Linux intel_pstate](https://docs.kernel.org/admin-guide/pm/intel_pstate.html)、
 [Linux powercap](https://docs.kernel.org/power/powercap/powercap.html)。
 
+## 启动时的 RAPL 设备发现
+
+在 GM6PX0X、Linux 7.3.6-arch1-1 上，曾观察到 thermald 在 Intel RAPL MSR 设备出现前启动。
+启动日志显示 `NO RAPL sysfs present`，随后 `mechrevo-power apply` 因
+`/sys/class/powercap/intel-rapl:0/name` 不存在而失败。设备后来出现时，
+两套 PL1 仍为 140 W，而已配置的上限为 35 W；75°C 软件温控只能通过已发现的降温设备介入。
+
+从 Arch 包 0.1.0-21 起，包内的
+`/usr/lib/modules-load.d/60-mechrevo-rapl.conf` 请求在 sysinit 前加载
+`intel_rapl_msr`、`processor_thermal_device_pci` 和 `coretemp`。
+该文件只请求加载原生内核模块，不启用功耗策略、不修改 EC，也不写入功耗或温度参数。
+管理员可通过同名的 `/etc/modules-load.d/` 文件覆盖它。
+现有 `apply` 硬件身份、双 RAPL 约束和回读检查保持不变；模块加载失败时仍报告失败，
+不能将配置存在视为策略生效。
+
+复现与检查：
+
+```sh
+journalctl -b -u systemd-modules-load.service -u thermald.service
+sudo mechrevo-power status
+```
+
+在上述实机上，设备已就绪后重启 thermald，两个 PL1 回读均为 35 W，
+`holding_now=true`、`errors=[]`。此结果验证了设备发现与运行时应用路径；
+下一次冷启动仍需核对，不能据此保证所有固件或内核组合的设备就绪时间。
+
 ## 使用
 
 安装独立工具包后：
