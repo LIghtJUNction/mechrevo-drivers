@@ -10,7 +10,7 @@
 
 pkgname=mechrevo-power-control
 pkgver=0.1.0
-pkgrel=20
+pkgrel=21
 pkgdesc='Qualified CPU package power ceiling control for MECHREVO GM6PX0X'
 arch=('x86_64')
 url='https://github.com/LIghtJUNction/mechrevo-drivers'
@@ -21,7 +21,7 @@ depends=('python' 'thermald=2:2.5.13' 'systemd')
 makedepends=('git')
 options=('!strip' '!debug' '!lto')
 
-_source_commit=${MECHREVO_POWER_COMMIT-b9ffc5a3bf896f054e1317105e6f4cb6f13e6347}
+_source_commit=${MECHREVO_POWER_COMMIT-d40a96bfd28308988300aba2b826ffef86d362f0}
 _source_url=${MECHREVO_POWER_SOURCE:-"${url}.git"}
 if [[ ! $_source_commit =~ ^[0-9a-f]{40}$ ]]; then
     printf '%s\n' 'Set MECHREVO_POWER_COMMIT to a reviewed full 40-character Git commit.' >&2
@@ -38,6 +38,7 @@ prepare() {
     fi
     local file
     for file in scripts/mechrevo-power scripts/mechrevo_power.py \
+        scripts/60-mechrevo-rapl.conf \
         scripts/mechrevo-thermal scripts/mechrevo_thermal.py \
         scripts/mechrevo-peak-trial scripts/peak_limit_trial.py \
         docs/POWER-CONTROL.md docs/THERMAL-OBSERVATION.md docs/PEAK-LIMIT-TRIAL.md LICENSE; do
@@ -51,6 +52,8 @@ prepare() {
 package() {
     cd "${srcdir}/mechrevo-drivers" || return 1
     install -dm700 "${pkgdir}/var/lib/mechrevo-power"
+    install -Dm644 scripts/60-mechrevo-rapl.conf \
+        "${pkgdir}/usr/lib/modules-load.d/60-mechrevo-rapl.conf"
     install -Dm755 scripts/mechrevo-power "${pkgdir}/usr/bin/mechrevo-power"
     install -Dm644 scripts/mechrevo_power.py \
         "${pkgdir}/usr/lib/mechrevo-power-control/mechrevo_power.py"

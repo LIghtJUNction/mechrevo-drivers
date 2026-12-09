@@ -1,4 +1,4 @@
-"""Build the optional power-control package locally; never install or enable it."""
+"""Test the optional power-control package without installing or enabling its policy."""
 
 import os
 from pathlib import Path
@@ -14,7 +14,14 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGING = ROOT / "packaging/arch/mechrevo-power-control"
 PKGNAME = "mechrevo-power-control"
+RAPL_MODULES = (
+    b"# Make RAPL and temperature devices available before thermald starts.\n"
+    b"intel_rapl_msr\nprocessor_thermal_device_pci\ncoretemp\n"
+)
 PAYLOAD = {
+    "scripts/60-mechrevo-rapl.conf": (
+        "usr/lib/modules-load.d/60-mechrevo-rapl.conf", RAPL_MODULES, 0o644,
+    ),
     "scripts/mechrevo-power": ("usr/bin/mechrevo-power", b"#!/usr/bin/python3\n# frozen launcher\n", 0o755),
     "scripts/mechrevo_power.py": (
         "usr/lib/mechrevo-power-control/mechrevo_power.py", b"# frozen module\n", 0o644,
@@ -125,7 +132,7 @@ class PowerPackaging(unittest.TestCase):
         self.assertEqual(metadata["pkgbase"], [PKGNAME])
         self.assertEqual(metadata["pkgname"], [PKGNAME])
         self.assertEqual(metadata["pkgver"], ["0.1.0"])
-        self.assertEqual(metadata["pkgrel"], ["20"])
+        self.assertEqual(metadata["pkgrel"], ["21"])
         self.assertEqual(metadata["arch"], ["x86_64"])
         self.assertEqual(metadata["depends"], ["python", "thermald=2:2.5.13", "systemd"])
         self.assertEqual(metadata["makedepends"], ["git"])
@@ -136,6 +143,15 @@ class PowerPackaging(unittest.TestCase):
         for key in ("install", "conflicts", "replaces", "backup"):
             self.assertNotIn(key, metadata)
         self.assertEqual(metadata["sha256sums"], ["SKIP"])
+
+    def test_native_modules_are_requested_early_without_policy_activation(self):
+        # The production file must request all three devices' native modules,
+        # not contain a power-limit command or start a second control loop.
+        actual = (ROOT / "scripts/60-mechrevo-rapl.conf").read_bytes()
+        self.assertEqual(actual, RAPL_MODULES)
+        names = [line.strip() for line in actual.decode().splitlines()
+                 if line.strip() and not line.lstrip().startswith("#")]
+        self.assertEqual(names, ["intel_rapl_msr", "processor_thermal_device_pci", "coretemp"])
 
     def test_commit_must_be_full_immutable_hash(self):
         for commit in ("", "main", "v0.1.0", "abcdef", "a" * 39, "a" * 41, "g" * 40):
@@ -215,7 +231,7 @@ class PowerPackaging(unittest.TestCase):
                 self.assertEqual(result.stderr, "")
 
     @unittest.skipIf(os.geteuid() == 0, "makepkg intentionally refuses root")
-    def test_real_archive_is_frozen_and_contains_no_automatic_activation(self):
+    def test_real_archive_is_frozen_and_contains_no_automatic_policy_activation(self):
         # A branch change after the requested commit must not enter the package.
         for relative in PAYLOAD:
             (self.source / relative).write_bytes(b"# later unqualified change\n")
