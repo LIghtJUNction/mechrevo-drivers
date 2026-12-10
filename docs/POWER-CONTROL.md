@@ -68,6 +68,10 @@ RAPL 的后台循环。原生控制依据：
 从 Arch 包 0.1.0-21 起，包内的
 `/usr/lib/modules-load.d/60-mechrevo-rapl.conf` 请求在 sysinit 前加载
 `intel_rapl_msr`、`processor_thermal_device_pci` 和 `coretemp`。
+从 0.1.0-23 起，清单还会加载 `x86_pkg_temp_thermal`。在 GM6PX0X 上，
+即便两个 RAPL 接口已就绪，`thermald` 启动时也可能找不到 `x86_pkg_temp`，
+导致 `apply` 跳过写入。提前加载该模块让温度传感器有机会在首次扫描时被识别。
+
 该文件只请求加载原生内核模块，不启用功耗策略、不修改 EC，也不写入功耗或温度参数。
 管理员可通过同名的 `/etc/modules-load.d/` 文件覆盖它。
 现有 `apply` 硬件身份、双 RAPL 约束和回读检查保持不变；模块加载失败时仍报告失败，

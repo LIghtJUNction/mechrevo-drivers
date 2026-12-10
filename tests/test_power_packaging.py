@@ -16,7 +16,7 @@ PACKAGING = ROOT / "packaging/arch/mechrevo-power-control"
 PKGNAME = "mechrevo-power-control"
 RAPL_MODULES = (
     b"# Make RAPL and temperature devices available before thermald starts.\n"
-    b"intel_rapl_msr\nprocessor_thermal_device_pci\ncoretemp\n"
+    b"intel_rapl_msr\nprocessor_thermal_device_pci\ncoretemp\nx86_pkg_temp_thermal\n"
 )
 PAYLOAD = {
     "scripts/60-mechrevo-rapl.conf": (
@@ -145,13 +145,13 @@ class PowerPackaging(unittest.TestCase):
         self.assertEqual(metadata["sha256sums"], ["SKIP"])
 
     def test_native_modules_are_requested_early_without_policy_activation(self):
-        # The production file must request all three devices' native modules,
-        # not contain a power-limit command or start a second control loop.
+        # thermald must discover x86_pkg_temp during its initial sensor scan.
         actual = (ROOT / "scripts/60-mechrevo-rapl.conf").read_bytes()
         self.assertEqual(actual, RAPL_MODULES)
         names = [line.strip() for line in actual.decode().splitlines()
                  if line.strip() and not line.lstrip().startswith("#")]
-        self.assertEqual(names, ["intel_rapl_msr", "processor_thermal_device_pci", "coretemp"])
+        self.assertEqual(names, ["intel_rapl_msr", "processor_thermal_device_pci",
+                                 "coretemp", "x86_pkg_temp_thermal"])
 
     def test_commit_must_be_full_immutable_hash(self):
         for commit in ("", "main", "v0.1.0", "abcdef", "a" * 39, "a" * 41, "g" * 40):
@@ -252,8 +252,9 @@ class PowerPackaging(unittest.TestCase):
                          {".PKGINFO", ".BUILDINFO", ".MTREE"})
         destination = self.path / "unpacked"
         destination.mkdir()
+        # A restrictive login umask can hide the package's read and execute bits.
         subprocess.run(["bsdtar", "-xf", str(archive), "-C", str(destination)], check=True,
-                       capture_output=True)
+                       capture_output=True, umask=0o022)
         for _, (relative, content, mode) in PAYLOAD.items():
             target = destination / relative
             self.assertEqual(target.read_bytes(), content, relative)
