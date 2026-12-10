@@ -42,6 +42,9 @@ class MechrevoEcSensors(unittest.TestCase):
                                 timeout=10, preexec_fn=no_core)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_fan_temperature_restricts_profile_and_propagates_invalid_reads(self):
+        self.check_case('fan_temperature')
+
     def test_identity_requires_each_complete_verified_field(self):
         self.check_case('identity')
 

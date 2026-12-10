@@ -175,6 +175,9 @@ static __attribute__((unused)) long uniwill_webcam_ioctl(struct file *file,
 	return -ENOTTY;
 }
 
+/* Binding tests run without a sensor provider. The transport and its
+ * eligibility checks are exercised by the full Uniwill ioctl fixture. */
+#define uw_read_fan_temperature(ch, out) uniwill_read_ec_ram((ch) ? 0x044f : 0x043e, out)
 /* @REAL_DRIVER_FUNCTIONS@ */
 
 #define COUNT(array) (sizeof(array) / sizeof((array)[0]))

@@ -46,6 +46,8 @@ class UniwillRuntime(unittest.TestCase):
         for name in ("uw_get_performance_profile_count", "uw_apply_performance_profile_v1"):
             if re.search(r"(?m)^static[^;{]*\b" + name + r"\([^;{]*\)\s*\{", io):
                 functions.append(function(io, name))
+        if "static int uw_read_fan_temperature(" in io:
+            functions.append(function(io, "uw_read_fan_temperature"))
         functions.extend(function(io, name) for name in
                          ("uw_get_tdp_min", "uw_get_tdp_max", "uw_get_tdp", "uw_set_tdp",
                           "uw_set_performance_profile_v1", "uw_copy_tdp_value"))
@@ -97,6 +99,9 @@ class UniwillRuntime(unittest.TestCase):
             with self.subTest(debug=debug):
                 result = subprocess.run([str(binary), case], text=True, capture_output=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_fan_temperatures_revalidate_and_fall_back_independently(self):
+        self.check_case("fan_temperature")
 
     def test_miniled_unsupported_does_not_write(self):
         self.check_case("miniled_unsupported")

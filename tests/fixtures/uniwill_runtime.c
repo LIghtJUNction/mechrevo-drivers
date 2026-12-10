@@ -154,6 +154,28 @@ static __attribute__((unused)) void mutex_unlock(struct mutex *lock) { assert(lo
 static __attribute__((unused)) void uw_fan_quiesce_locked(void) { assert(0 && "TDP must not cancel fan work"); }
 /* @DRIVER_TDP_PROVIDER@ */
 
+typedef uint64_t u64;
+#define NSEC_PER_SEC 1000000000ULL
+#define DEFINE_MUTEX(name) struct mutex name
+#define READ_ONCE(x) (x)
+#define DMI_BOARD_NAME 3
+#define dmi_match(field, board) (qualified_board && (field) == 3 && !strcmp(board, "GM6PX0X"))
+static bool qualified_board, mechrevo_ec_temp = true, have_sensor;
+static int sensor_rc, sensor_calls, sensor_refs;
+static u8 sensor_values[] = {64, 50};
+static u64 clock_ns;
+#define ktime_get_boottime_ns() clock_ns
+static __attribute__((unused)) int mock_sensor(int channel, u8 *out)
+{
+	assert(sensor_refs == 1 && (channel == 0 || channel == 1));
+	++sensor_calls;
+	if (!sensor_rc)
+		*out = sensor_values[channel];
+	return sensor_rc;
+}
+#define symbol_get(name) (have_sensor ? (++sensor_refs, mock_sensor) : NULL)
+#define symbol_put(name) do { assert(sensor_refs == 1); --sensor_refs; } while (0)
+
 /* @DRIVER_FUNCTIONS@ */
 
 /* Keep the driver's outer ioctl entry intact so signed errno propagation is tested. */
@@ -239,6 +261,50 @@ int main(int argc, char **argv)
 	u32 value = 0xdeadbeef;
 	struct platform_device device = {0};
 
+	if (strcmp(test, "fan_temperature") == 0) {
+		have_sensor = true;
+		assert(IOCTL(R_UW_FAN_TEMP, value) == 0 && value == 64);
+		assert(ec_reads == 1 && !sensor_calls);
+		qualified_board = true;
+		assert(IOCTL(R_UW_FAN_TEMP, value) == 0 && value == 64);
+		assert(ec_reads == 2 && sensor_calls == 1);
+		sensor_values[0] = 72;
+		clock_ns = 5 * NSEC_PER_SEC - 1;
+		assert(IOCTL(R_UW_FAN_TEMP, value) == 0 && value == 72);
+		assert(ec_reads == 2 && sensor_calls == 2);
+		/* The other channel must match separately. Disagreement keeps WMI. */
+		assert(IOCTL(R_UW_FAN_TEMP2, value) == 0 && value == 64);
+		assert(ec_reads == 3 && sensor_calls == 3);
+		ec_value = 50;
+		assert(IOCTL(R_UW_FAN_TEMP2, value) == 0 && value == 50 && ec_reads == 4);
+		clock_ns++;
+		ec_value = 72;
+		assert(IOCTL(R_UW_FAN_TEMP, value) == 0 && value == 72 && ec_reads == 5);
+		sensor_values[1] = 58;
+		assert(IOCTL(R_UW_FAN_TEMP2, value) == 0 && value == 58 && ec_reads == 5);
+		sensor_rc = -EIO;
+		assert(IOCTL(R_UW_FAN_TEMP, value) == 0 && value == 72 && ec_reads == 6);
+		sensor_rc = 0;
+		ec_status = -ETIMEDOUT;
+		value = 0xdeadbeef;
+		assert(IOCTL(R_UW_FAN_TEMP, value) == -ETIMEDOUT && ec_reads == 7);
+		assert(value == 0xdeadbeef && !sensor_refs);
+		ec_status = 0;
+		assert(IOCTL(R_UW_FAN_TEMP, value) == 0 && ec_reads == 8);
+		have_sensor = false;
+		ec_value = 48;
+		assert(IOCTL(R_UW_FAN_TEMP, value) == 0 && value == 48 && ec_reads == 9);
+		have_sensor = true;
+		mechrevo_ec_temp = false;
+		int before = sensor_calls;
+		assert(IOCTL(R_UW_FAN_TEMP2, value) == 0 && value == 48);
+		mechrevo_ec_temp = true;
+		interface_status = -ENODEV;
+		ec_status = -ENODEV;
+		assert(IOCTL(R_UW_FAN_TEMP2, value) == -ENODEV);
+		assert(sensor_calls == before && ec_reads == 11 && !sensor_refs && !ec_writes);
+		return 0;
+	}
 	if (strcmp(test, "miniled_unsupported") == 0) {
 		uw_mini_led_local_dimming_init(&device);
 		assert(!uw_mini_led_local_dimming_loaded);

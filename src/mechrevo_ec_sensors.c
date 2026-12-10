@@ -8,6 +8,7 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/platform_device.h>
+#include "mechrevo_ec_sensors.h"
 
 #define MECHREVO_CPU_EC_TEMP 0x043e
 #define MECHREVO_GPU_EC_TEMP 0x044f
@@ -34,6 +35,7 @@ struct mechrevo_sensors_profile {
 	const char *board_name;
 	const char *bios_version;
 	u16 gpu_rpm_low;
+	bool fan_temp_verified;
 };
 
 static const struct mechrevo_sensors_profile mechrevo_sensors_profiles[] = {
@@ -42,6 +44,7 @@ static const struct mechrevo_sensors_profile mechrevo_sensors_profiles[] = {
 		.board_name = "GM6PX0X",
 		.bios_version = "N.1.09MRO07",
 		.gpu_rpm_low = 0x046b,
+		.fan_temp_verified = true,
 	},
 	{
 		.product_name = "Jiaolong16K Series GM6BG0Q",
@@ -53,7 +56,7 @@ static const struct mechrevo_sensors_profile mechrevo_sensors_profiles[] = {
 
 static acpi_handle mechrevo_sensors_inou;
 static const struct mechrevo_sensors_profile *mechrevo_sensors_profile;
-static DEFINE_MUTEX(mechrevo_sensors_rpm_lock);
+static DEFINE_MUTEX(mechrevo_sensors_lock);
 static struct platform_device *mechrevo_sensors_device;
 static struct device *mechrevo_sensors_hwmon;
 
@@ -130,7 +133,10 @@ static int mechrevo_sensors_temperature(int channel, long *value)
 	else
 		return -EOPNOTSUPP;
 
+	/* Keep the firmware's inter-read delay across hwmon and ioctl users. */
+	mutex_lock(&mechrevo_sensors_lock);
 	ret = mechrevo_sensors_ecrr(address, &raw);
+	mutex_unlock(&mechrevo_sensors_lock);
 	if (ret)
 		return ret;
 	if (raw > 125)
@@ -139,6 +145,26 @@ static int mechrevo_sensors_temperature(int channel, long *value)
 	*value = (long)raw * 1000;
 	return 0;
 }
+
+/* Optional consumer in tuxedo_io. Only the GM6PX0X profile has paired
+ * temperature samples from both transports. Never expose arbitrary EC RAM.
+ */
+int mechrevo_ec_fan_temperature(int channel, u8 *degrees)
+{
+	long value;
+	int ret;
+
+	if (!mechrevo_sensors_profile || !mechrevo_sensors_profile->fan_temp_verified)
+		return -ENODEV;
+	ret = mechrevo_sensors_temperature(channel, &value);
+	if (ret)
+		return ret;
+	if (value < 2000)
+		return -ENODATA;
+	*degrees = value / 1000;
+	return 0;
+}
+EXPORT_SYMBOL_GPL(mechrevo_ec_fan_temperature);
 
 static int mechrevo_sensors_rpm(int channel, long *value)
 {
@@ -161,7 +187,7 @@ static int mechrevo_sensors_rpm(int channel, long *value)
 	/* Serialize our readers and reject a high-byte rollover mid-sample.
 	 * Firmware can still update independently; this is not an atomic EC read.
 	 */
-	mutex_lock(&mechrevo_sensors_rpm_lock);
+	mutex_lock(&mechrevo_sensors_lock);
 	for (attempt = 0; attempt < MECHREVO_RPM_ATTEMPTS; attempt++) {
 		ret = mechrevo_sensors_ecrr(high_address, &high);
 		if (ret)
@@ -180,7 +206,7 @@ static int mechrevo_sensors_rpm(int channel, long *value)
 	}
 	ret = -EAGAIN;
 out:
-	mutex_unlock(&mechrevo_sensors_rpm_lock);
+	mutex_unlock(&mechrevo_sensors_lock);
 	return ret;
 }
 

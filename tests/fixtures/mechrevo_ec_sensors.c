@@ -62,6 +62,7 @@ typedef unsigned short umode_t;
 #define module_exit(x)
 #define MODULE_DESCRIPTION(x)
 #define MODULE_LICENSE(x)
+#define EXPORT_SYMBOL_GPL(x)
 #define MODULE_DEVICE_TABLE(t, x)
 #define DMI_SYS_VENDOR 0
 #define DMI_PRODUCT_NAME 1
@@ -155,7 +156,7 @@ static void reset(void)
     project_id = 0x10; capability = 0xec;
     rpm_bytes[0] = 15; rpm_bytes[1] = 38; rpm_bytes[2] = 19; rpm_bytes[3] = 75;
     high_script_count = high_script_position = 0;
-    mechrevo_sensors_inou = (void *)1; mechrevo_sensors_rpm_lock = 0;
+    mechrevo_sensors_inou = (void *)1; mechrevo_sensors_lock = 0;
     select_model(0);
     mechrevo_sensors_profile = &mechrevo_sensors_profiles[0];
     register_ret[0] = register_ret[1] = 0;
@@ -278,7 +279,7 @@ static void rpm_values_case(void)
                 int before = acpi_calls;
                 assert(mechrevo_sensors_read(NULL, hwmon_fan, hwmon_fan_input, channel, &value) == 0);
                 assert(value == word && acpi_calls == before + 3);
-                assert(mechrevo_sensors_rpm_lock == 0);
+                assert(mechrevo_sensors_lock == 0);
             }
         }
         assert(low_b_reads == (model == 0 ? 65536 : 0));
@@ -293,7 +294,7 @@ static void rpm_errors_case(void)
                 reset(); long value = 777;
                 if (range) acpi_range_at = failure; else acpi_fail_at = failure;
                 assert(mechrevo_sensors_rpm(channel, &value) == (range ? -ERANGE : -EIO));
-                assert(value == 777 && acpi_calls == failure && !mechrevo_sensors_rpm_lock);
+                assert(value == 777 && acpi_calls == failure && !mechrevo_sensors_lock);
                 acpi_fail_at = acpi_range_at = 0;
                 assert(mechrevo_sensors_rpm(channel, &value) == 0); /* lock released */
             }
@@ -303,13 +304,13 @@ static void rpm_errors_case(void)
             for (int i = 0; i < 6; i++) high_script[i] = i;
             high_script_count = 6; acpi_fail_at = failure;
             assert(mechrevo_sensors_rpm(channel, &value) == -EIO);
-            assert(value == 777 && acpi_calls == failure && !mechrevo_sensors_rpm_lock);
+            assert(value == 777 && acpi_calls == failure && !mechrevo_sensors_lock);
         }
         reset(); long value = 777;
         for (int i = 0; i < 6; i++) high_script[i] = i;
         high_script_count = 6;
         assert(mechrevo_sensors_rpm(channel, &value) == -EAGAIN);
-        assert(value == 777 && acpi_calls == 9 && !mechrevo_sensors_rpm_lock);
+        assert(value == 777 && acpi_calls == 9 && !mechrevo_sensors_lock);
         reset(); high_script_count = 4;
         high_script[0] = 15; high_script[1] = 16; high_script[2] = high_script[3] = 17;
         assert(mechrevo_sensors_rpm(channel, &value) == 0);
@@ -365,12 +366,43 @@ static void gm6bg0q_case(void)
     reset(); dmi_values[1] = "Other"; dmi_values[3] = "GM6BG0Q";
     assert(mechrevo_sensors_init() == -ENODEV && acpi_calls == 0);
 }
+static void fan_temperature_case(void)
+{
+    u8 value = 77;
+
+    reset();
+    assert(!mechrevo_ec_fan_temperature(0, &value) && value == 63);
+    assert(!mechrevo_ec_fan_temperature(1, &value) && value == 55);
+    assert(mechrevo_ec_fan_temperature(2, &value) == -EOPNOTSUPP);
+    assert(acpi_calls == 2);
+    for (int i = 0; i < 256; i++) {
+        temps[0] = i;
+        value = 77;
+        int ret = mechrevo_ec_fan_temperature(0, &value);
+        if (i < 2 || i > 125)
+            assert(ret == -ENODATA && value == 77);
+        else
+            assert(!ret && value == i);
+    }
+    acpi_fail_at = acpi_calls + 1;
+    assert(mechrevo_ec_fan_temperature(1, &value) == -EIO && value == 77);
+    assert(!mechrevo_sensors_lock);
+    reset();
+    select_model(1);
+    mechrevo_sensors_profile = mechrevo_sensors_supported();
+    assert(mechrevo_ec_fan_temperature(0, &value) == -ENODEV);
+    mechrevo_sensors_profile = NULL;
+    assert(mechrevo_ec_fan_temperature(1, &value) == -ENODEV);
+    assert(!acpi_calls && value == 77);
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 2);
     if (!strcmp(argv[1], "identity")) identity_case();
     else if (!strcmp(argv[1], "transport")) transport_case();
     else if (!strcmp(argv[1], "temperature")) temperature_case();
+    else if (!strcmp(argv[1], "fan_temperature")) fan_temperature_case();
     else if (!strcmp(argv[1], "interface")) interface_case();
     else if (!strcmp(argv[1], "lifecycle")) lifecycle_case();
     else if (!strcmp(argv[1], "independent_transport")) independent_transport_case();

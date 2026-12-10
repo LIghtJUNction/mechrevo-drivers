@@ -36,6 +36,8 @@
 #include <linux/usb.h>
 #include "../clevo_interfaces.h"
 #include "../uniwill_interfaces.h"
+#include "../mechrevo_ec_sensors.h"
+#include <linux/timekeeping.h>
 #include "tuxedo_io_ioctl.h"
 
 MODULE_DESCRIPTION("Hardware interface for TUXEDO laptops");
@@ -660,6 +662,57 @@ static long uw_copy_tdp_value(unsigned long arg, int value)
 	return copy_to_user((void __user *) arg, &user_value, sizeof(user_value)) ? -EFAULT : 0;
 }
 
+static bool mechrevo_ec_temp = true;
+module_param(mechrevo_ec_temp, bool, 0644);
+MODULE_PARM_DESC(mechrevo_ec_temp, "Allow verified GM6PX0X fan temperature reads via INOU.ECRR");
+
+/* Every sample is live. The deadline only records agreement with WMI, never
+ * a temperature. Requalify each channel independently at least every 5 s.
+ */
+static int uw_read_fan_temperature(int channel, u8 *value)
+{
+	static DEFINE_MUTEX(lock);
+	static u64 valid_until[2];
+	int (*read_temp)(int, u8 *);
+	u16 addr = channel ? 0x044f : 0x043e;
+	u8 sample;
+	u64 now;
+	int ret;
+
+	if (channel != 0 && channel != 1)
+		return -EINVAL;
+	if (!dmi_match(DMI_BOARD_NAME, "GM6PX0X"))
+		return uniwill_read_ec_ram(addr, value);
+
+	mutex_lock(&lock);
+	if (!READ_ONCE(mechrevo_ec_temp) || uniwill_get_active_interface_id(NULL))
+		goto fallback;
+	read_temp = symbol_get(mechrevo_ec_fan_temperature);
+	if (!read_temp)
+		goto fallback;
+	ret = read_temp(channel, &sample);
+	symbol_put(mechrevo_ec_fan_temperature);
+	if (ret)
+		goto fallback;
+
+	now = ktime_get_boottime_ns();
+	if (now < valid_until[channel]) {
+		*value = sample;
+	} else {
+		ret = uniwill_read_ec_ram(addr, value);
+		valid_until[channel] = !ret && *value == sample ?
+			now + 5ULL * NSEC_PER_SEC : 0;
+	}
+	goto out;
+
+fallback:
+	valid_until[channel] = 0;
+	ret = uniwill_read_ec_ram(addr, value);
+out:
+	mutex_unlock(&lock);
+	return ret;
+}
+
 static long uniwill_ioctl_interface(struct file *file, unsigned int cmd, unsigned long arg)
 {
 	u32 result = 0;
@@ -718,14 +771,14 @@ static long uniwill_ioctl_interface(struct file *file, unsigned int cmd, unsigne
 			copy_result = copy_to_user((void *) arg, &result, sizeof(result));
 			break;
 		case R_UW_FAN_TEMP:
-			status = uniwill_read_ec_ram(0x043e, &byte_data);
+			status = uw_read_fan_temperature(0, &byte_data);
 			if (status < 0)
 				return status;
 			result = byte_data;
 			copy_result = copy_to_user((void *) arg, &result, sizeof(result));
 			break;
 		case R_UW_FAN_TEMP2:
-			status = uniwill_read_ec_ram(0x044f, &byte_data);
+			status = uw_read_fan_temperature(1, &byte_data);
 			if (status < 0)
 				return status;
 			result = byte_data;
