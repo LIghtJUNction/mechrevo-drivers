@@ -1,0 +1,16 @@
+[Unit]
+Description=MECHREVO firmware fan control at the idle SDDM greeter
+After=tccd.service display-manager.service thermald.service
+ConditionPathExists=/sys/module/tuxedo_io/parameters/mechrevo_ec_temp
+
+[Service]
+Type=exec
+RuntimeDirectory=mechrevo-greeter-fan
+RuntimeDirectoryMode=0700
+UMask=0077
+ExecCondition=/usr/bin/systemctl is-active --quiet thermald.service
+ExecCondition=/usr/bin/systemctl is-active --quiet tccd.service
+ExecStart=/usr/local/libexec/mechrevo-greeter-fan
+ExecStopPost=/usr/local/libexec/mechrevo-greeter-fan restore
+Restart=no
+TimeoutStopSec=15s

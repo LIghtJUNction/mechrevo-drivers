@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for an unattended MECHREVO greeter once per boot
+
+[Timer]
+OnBootSec=65s
+AccuracySec=2s
+RemainAfterElapse=yes
+
+[Install]
+WantedBy=graphical.target

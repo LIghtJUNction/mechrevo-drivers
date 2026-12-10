@@ -1,0 +1,137 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-2.0+
+"""Use the OEM fan curve only at the SDDM greeter on a qualified GM6PX0X."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+DMI = Path('/sys/class/dmi/id')
+GPU = Path('/sys/bus/pci/devices/0000:01:00.0/power/runtime_status')
+AC = Path('/sys/class/power_supply/AC0/online')
+CONFIG = Path('/etc/tcc/settings')
+VIEW = Path('/run/mechrevo-greeter-fan/settings')
+TCC = 'com.tuxedocomputers.tccd'
+LOGIN = 'org.freedesktop.login1'
+OFFICE = 'mechrevo_office'
+
+
+def read(path):
+    return path.read_text().strip()
+
+
+def qualified():
+    return all(read(DMI / k) == v for k, v in (
+        ('sys_vendor', 'MECHREVO'), ('product_name', 'Kuangshi16Pro Series GM6PX0X'),
+        ('board_name', 'GM6PX0X'), ('bios_version', 'N.1.09MRO07')))
+
+
+def eligible(settings, profile, collecting):
+    return (settings.get('fanControlEnabled') is True and
+            settings.get('stateMap', {}).get('power_ac') == OFFICE and
+            profile == OFFICE and not collecting)
+
+
+def software():
+    # ExecStopPost also runs if the guard dies. TCC's private mount goes
+    # away with its process. Leave the user's real settings untouched.
+    if not VIEW.exists():
+        return
+    VIEW.unlink()
+    state = subprocess.run(['systemctl', 'is-system-running'], capture_output=True,
+                           text=True, timeout=5).stdout.strip()
+    if state not in ('stopping', 'offline'):
+        print('Restoring the normal TCC configuration', flush=True)
+        subprocess.run(['systemctl', '--no-block', 'restart', 'tccd.service'],
+                       timeout=8, check=True)
+
+
+def monitor():
+    if not qualified():
+        return
+    import dbus
+    bus = dbus.SystemBus()
+
+    def prop(path, interface, key):
+        obj = bus.get_object(LOGIN, path, introspect=False)
+        return dbus.Interface(obj, 'org.freedesktop.DBus.Properties').Get(
+            LOGIN + '.' + interface, key, timeout=2)
+
+    def seat():
+        return prop('/org/freedesktop/login1/seat/seat0', 'Seat', 'ActiveSession')
+
+    def status():
+        # Re-resolve the bus owner after restarting the daemon.
+        api = dbus.Interface(bus.get_object(TCC, '/com/tuxedocomputers/tccd',
+                                            introspect=False), TCC)
+        if str(api.TccdVersion(timeout=3)) != '3.0.10':
+            return None, None, True
+        return (json.loads(api.GetSettingsJSON(timeout=3)),
+                json.loads(api.GetActiveProfileJSON(timeout=3))['id'],
+                bool(api.GetSensorDataCollectionStatus(timeout=3)))
+
+    pkg = next(f.parent / 'temp' for f in Path('/sys/class/thermal').glob(
+        'thermal_zone*/type') if read(f) == 'x86_pkg_temp')
+    session, path = seat()
+    if not session or prop(path, 'Session', 'Class') != 'greeter' or prop(
+            path, 'Session', 'Name') != 'sddm':
+        return
+
+    def safe(limit):
+        current = seat()[0]
+        online, temperature = read(AC), int(read(pkg))
+        if current == session and online == '1' and 0 < temperature < limit:
+            return True
+        print('Exit: same greeter', current == session, 'AC', online,
+              'CPU mC', temperature, flush=True)
+        return False
+
+    if not safe(62000) or read(GPU) != 'suspended':
+        return
+    original = json.loads(read(CONFIG))
+    live, profile, collecting = status()
+    if live != original or not eligible(original, profile, collecting):
+        return
+    temporary = dict(original, fanControlEnabled=False)
+    tmp = VIEW.with_suffix('.tmp')
+    tmp.write_text(json.dumps(temporary))
+    if not safe(62000) or read(GPU) != 'suspended' or json.loads(read(CONFIG)) != original:
+        return
+    tmp.replace(VIEW)
+    subprocess.run(['systemctl', 'restart', 'tccd.service'], check=True, timeout=18)
+    # TCC briefly probes the GPU at startup. Keep checking login and
+    # temperature while waiting for runtime suspend, for at most 35 s.
+    started = time.monotonic()
+    print('Waiting for TCC startup and GPU runtime suspend', flush=True)
+    while safe(75000):
+        if time.monotonic() - started >= 12 and read(GPU) == 'suspended':
+            break
+        if time.monotonic() - started >= 35:
+            print('GPU remained active', flush=True)
+            return
+        time.sleep(1)
+    else:
+        return
+    if status() != (temporary, OFFICE, False):
+        print('TCC did not confirm the requested office settings', flush=True)
+        return
+    print('Firmware fan control active for greeter ' + str(session), flush=True)
+    while safe(75000) and read(GPU) == 'suspended':
+        if json.loads(read(CONFIG)) != original or status() != (temporary, OFFICE, False):
+            return
+        time.sleep(3)
+
+
+if __name__ == '__main__':
+    if sys.argv[1:] == ['restore']:
+        software()
+    elif not sys.argv[1:]:
+        import dbus
+        try:
+            monitor()
+        except (dbus.DBusException, OSError, ValueError, KeyError,
+                StopIteration, subprocess.SubprocessError) as exc:
+            print('Leaving greeter fan mode:', type(exc).__name__, flush=True)
+    else:
+        sys.exit(2)
