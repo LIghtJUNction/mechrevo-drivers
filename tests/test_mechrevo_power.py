@@ -47,6 +47,13 @@ Alias=dbus-org.freedesktop.thermald.service
 """
 
 
+OMARCHY_UNIT = """[Unit]
+# Thermald refuses to run on ThinkPads with Lenovo DYTC firmware thermal
+# management, exiting immediately with an unsupported-platform error on boot.
+ConditionPathExists=!/sys/devices/platform/thinkpad_acpi/dytc_lapmode
+"""
+
+
 class FakeHost:
     def __init__(self, testcase, root=None):
         if root is None:
@@ -141,6 +148,8 @@ class FakeHost:
                 for line in self.read(POWER.DROPIN).splitlines():
                     if line.startswith("ExecStart=") and line != "ExecStart=":
                         command = line.removeprefix("ExecStart=")
+            if self.path(POWER.OMARCHY_DYTC).exists():
+                dropins = (POWER.OMARCHY_DYTC + " " + dropins).rstrip()
             properties = {"FragmentPath": POWER.STOCK_UNIT, "DropInPaths": dropins,
                           "ActiveState": "active" if self.active else "failed",
                           "ExecStart": f"{{ path=/usr/bin/thermald ; argv[]={command} ; }}"}
@@ -1148,6 +1157,43 @@ finally:
         self.assertEqual(self.host.read(POWER.XML), original)
         self.assertFalse(self.host.path(POWER.STATE).exists())
         self.assertEqual(self.host.limits(), [140_000_000, 140_000_000])
+
+    def test_omarchy_dytc_coexists_during_set_boot_apply_and_clear(self):
+        path = self.host.write(POWER.OMARCHY_DYTC, OMARCHY_UNIT)
+        self.controller.set_limit(35)
+        self.host.limit_path(0).write_text("140000000\n")
+        self.host.limit_path(1).write_text("30000000\n")
+        self.host.service_overrides["ActiveState"] = "activating"
+        self.controller.apply()
+        self.assertEqual(self.host.limits(), [35_000_000, 30_000_000])
+        self.host.service_overrides.clear()
+        self.controller.clear()
+        self.assert_unconfigured()
+        self.assertEqual(path.read_text(), OMARCHY_UNIT)
+
+    def test_changed_or_untrusted_omarchy_dropin_blocks_apply(self):
+        self.controller.set_limit(35)
+        saved = self.host.write(POWER.OMARCHY_DYTC, OMARCHY_UNIT)
+        self.host.limit_path(0).write_text("140000000\n")
+        for variant in ("extra", "permission", "link", "unloaded", "duplicate"):
+            with self.subTest(variant=variant):
+                saved.unlink()
+                self.host.service_overrides.clear()
+                if variant == "link":
+                    saved.symlink_to(self.host.write("/etc/other.conf", OMARCHY_UNIT))
+                else:
+                    saved.write_text(OMARCHY_UNIT)
+                if variant == "extra":
+                    saved.write_text(OMARCHY_UNIT + "[Service]\nEnvironment=OTHER=1\n")
+                if variant == "permission":
+                    saved.chmod(0o666)
+                if variant == "unloaded":
+                    self.host.service_overrides["DropInPaths"] = POWER.DROPIN
+                if variant == "duplicate":
+                    self.host.write(POWER.OMARCHY_DYTC.replace("/etc/", "/run/"), OMARCHY_UNIT)
+                with self.assertRaises(POWER.PowerError):
+                    self.controller.apply()
+                self.assertEqual(self.host.limits()[0], 140_000_000)
 
     def test_foreign_service_dropin_is_preserved(self):
         original = "[Service]\nEnvironment=OTHER=1\n"

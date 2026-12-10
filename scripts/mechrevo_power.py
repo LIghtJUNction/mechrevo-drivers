@@ -27,6 +27,10 @@ import xml.etree.ElementTree as ET
 
 XML = "/etc/thermald/mechrevo-power.xml"
 DROPIN = "/etc/systemd/system/thermald.service.d/60-mechrevo-power.conf"
+# omarchy-settings 4.6.0-1 only excludes Lenovo DYTC via a [Unit] condition.
+# A filename match alone must not qualify new directives or service commands.
+OMARCHY_DYTC = "/etc/systemd/system/thermald.service.d/10-omarchy.conf"
+OMARCHY_DYTC_SHA256 = "f8ddfaa0fa693d72a5391d0f7e8b3542f38c73336e5ad403fb3125e2be9dec30"
 STATE = "/var/lib/mechrevo-power/state.json"
 RECEIPTS = "/var/lib/mechrevo-power/receipts"
 LOCK = "/run/lock/mechrevo-power.lock"
@@ -777,6 +781,7 @@ class PowerController:
                                       "/run/systemd/system/thermald.service"):
             if self.env.exists(path):
                 raise PowerError(f"Foreign thermald configuration refused: {path}")
+        expected_paths = []
         for base in ("/etc", "/run", "/usr/lib"):
             for suffix in ("thermald.service.d", "service.d"):
                 directory = self.env.path(base + "/systemd/system/" + suffix)
@@ -785,7 +790,9 @@ class PowerController:
                 if directory.exists():
                     for path in directory.glob("*.conf"):
                         logical = "/" + str(path.relative_to(self.env.root))
-                        if not state or logical != DROPIN:
+                        if logical == OMARCHY_DYTC and digest(self.env.regular(logical)) == OMARCHY_DYTC_SHA256:
+                            expected_paths.append(logical)
+                        elif not state or logical != DROPIN:
                             raise PowerError(f"Foreign thermald drop-in refused: {logical}")
         features = self.env.regular(FEATURES)
         try:
@@ -806,7 +813,8 @@ class PowerController:
         service = self.service()
         if service["FragmentPath"] != STOCK_UNIT:
             raise PowerError("thermald is not using the qualified stock unit")
-        expected_paths = [DROPIN] if state else []
+        if state:
+            expected_paths.append(DROPIN)
         if service["DropInPaths"].split() != expected_paths:
             raise PowerError("Loaded thermald drop-ins do not match managed files")
         expected_command = self.managed_exec_start(state.get("target_celsius")) if state else STOCK_EXEC_START
