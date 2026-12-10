@@ -96,6 +96,7 @@ static int provider_write(u16 address, u8 data)
     return status;
 }
 static struct uniwill_interface_t transport = {.read_ec_ram = provider_read, .write_ec_ram = provider_write};
+static u8 uw_table_duty[2];
 /* @DRIVER_FUNCTIONS@ */
 static void reset(void)
 {
@@ -152,7 +153,30 @@ static const int errors[] = {-EIO, -ENODEV, -ETIMEDOUT, -EINVAL, -ENOMEM, 7};
 int main(int argc, char **argv)
 {
     assert(argc == 2); const char *test = argv[1]; reset();
-    if (!strcmp(test, "all_bytes_masks")) {
+    if (!strcmp(test, "invalidate_table")) {
+        uw_table_duty[0] = uw_table_duty[1] = 50;
+        assert(uniwill_write_ec_ram(0x1804, 50) == 0 && uw_table_duty[0] == 50);
+        assert(uniwill_write_ec_ram(0x0f20, 60) == 0);
+        assert(!uw_table_duty[0] && uw_table_duty[1] == 50);
+        assert(uniwill_update_ec_ram(0x0f50, 0xff, 60) == 0 && !uw_table_duty[1]);
+        const u16 controls[] = {0x0741, 0x0751, 0x07c5, 0x07c6};
+        for (int i = 0; i < 4; ++i) {
+            uw_table_duty[0] = uw_table_duty[1] = 50;
+            assert(uniwill_write_ec_ram(controls[i], 0) == 0);
+            assert(!uw_table_duty[0] && !uw_table_duty[1]);
+        }
+        u8 mode;
+        uw_table_duty[0] = uw_table_duty[1] = 50;
+        ec[0x0751] = 0x40;
+        assert(uniwill_read_ec_ram(0x0751, &mode) == 0 && !uw_table_duty[0] && !uw_table_duty[1]);
+        uw_table_duty[0] = uw_table_duty[1] = 50;
+        read_error = -EIO;
+        assert(uniwill_read_ec_ram(0x0751, &mode) == -EIO && !uw_table_duty[0] && !uw_table_duty[1]);
+        uw_table_duty[0] = uw_table_duty[1] = 50;
+        write_error = -ETIMEDOUT; failed_write_applies = true;
+        assert(uniwill_write_ec_ram(0x1809, 55) == -ETIMEDOUT);
+        assert(!uw_table_duty[0] && !uw_table_duty[1]);
+    } else if (!strcmp(test, "all_bytes_masks")) {
         for (unsigned int original = 0; original <= UINT8_MAX; ++original)
             for (unsigned int clear = 0; clear <= UINT8_MAX; ++clear)
                 for (unsigned int set = 0; set <= UINT8_MAX; ++set) {

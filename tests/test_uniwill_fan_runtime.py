@@ -45,7 +45,7 @@ class UniwillFanRuntime(unittest.TestCase):
             if not match:
                 raise AssertionError("Missing driver constant: " + name)
             constants.append(match.group())
-        names = ("uniwill_set_custom_profile_mode", "uniwill_write_ec_ram_with_retry", "uw_fan_quiesce_locked", "uw_fan_lock", "uw_fan_unlock", "uw_fan_lock_active", "uw_restore_manual_mode_locked",
+        names = ("uw_write_fan_table_target", "uniwill_set_custom_profile_mode", "uniwill_write_ec_ram_with_retry", "uw_fan_quiesce_locked", "uw_fan_lock", "uw_fan_unlock", "uw_fan_lock_active", "uw_restore_manual_mode_locked",
                  "uw_legacy_fan_override_begin_locked", "uw_legacy_fan_override_finish_locked",
                  "uw_set_mode", "uw_update_mode", "uw_write_tdp",
                  "set_full_fan_mode_locked", "set_full_fan_mode", "uw_init_fan_locked", "uw_init_fan",
@@ -206,6 +206,9 @@ class UniwillFanRuntime(unittest.TestCase):
 
     def test_all_universal_speeds_preserve_mapping_and_both_addresses(self):
         self.check_case("universal_speeds")
+
+    def test_only_identical_table_points_are_coalesced_until_fixed_refresh(self):
+        self.check_case("table_refresh")
 
     def test_invalid_fan_index_and_universal_speed_never_access_ec(self):
         self.check_case("fan_invalid")

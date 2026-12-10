@@ -247,6 +247,8 @@ typedef bool (*filter_fn)(unsigned char, unsigned char, struct serio *, void *);
 static int i8042_install_filter(filter_fn filter, void *context)
 { (void)filter; (void)context; return 0; }
 static int i8042_remove_filter(filter_fn filter) { (void)filter; return 0; }
+/* The mocked transport performs every table write on unqualified boards. */
+#define uw_write_fan_table_target uniwill_write_ec_ram
 /* @DRIVER_FUNCTIONS@ */
 #pragma GCC diagnostic pop
 

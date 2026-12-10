@@ -117,6 +117,7 @@ static DEFINE_MUTEX(uniwill_ec_transaction_lock);
 #define IS_ERR_OR_NULL(pointer) (!(pointer))
 #define pr_err(...) do { ++errors; } while (0)
 #define EXPORT_SYMBOL(name)
+static u8 uw_table_duty[2];
 /* @EC_FUNCTIONS@ */
 #else
 #define uniwill_read_ec_ram mock_read_ec_ram

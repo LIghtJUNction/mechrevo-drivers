@@ -28,6 +28,7 @@
 #include <linux/mutex.h>
 #include <linux/keyboard.h>
 #include <linux/timer.h>
+#include <linux/timekeeping.h>
 #include <linux/delay.h>
 #include <linux/leds.h>
 #include <linux/led-class-multicolor.h>
@@ -113,6 +114,9 @@ uniwill_event_callb_t uniwill_event_callb;
 /* Lock order: caller domain locks -> EC transaction -> transport.
  * Keep the lock private: callers compose only complete register updates. */
 static DEFINE_MUTEX(uniwill_ec_transaction_lock);
+/* Protected by the transaction lock. Zero is invalid: the universal fan
+ * path encodes a stopped fan as duty 1 before writing its table point. */
+static u8 uw_table_duty[2];
 
 static int uniwill_read_ec_ram_unlocked(u16 address, u8 *data)
 {
@@ -125,6 +129,8 @@ static int uniwill_read_ec_ram_unlocked(u16 address, u8 *data)
 		status = -EIO;
 	}
 
+	if (status || (address == 0x0751 && data && (*data & 0x40)))
+		uw_table_duty[0] = uw_table_duty[1] = 0;
 	return status;
 }
 int uniwill_read_ec_ram(u16 address, u8 *data)
@@ -181,6 +187,13 @@ static int uniwill_write_ec_ram_unlocked(u16 address, u8 data)
 		status = -EIO;
 	}
 
+	/* Include raw writes and read-modify-write callers. Reinitialization,
+	 * AUTO and PM recovery all rewrite the table or its control bits. */
+	if (status || address == 0x0751 || address == 0x0741 ||
+	    address == 0x07c5 || address == 0x07c6)
+		uw_table_duty[0] = uw_table_duty[1] = 0;
+	else if (address == 0x0f20 || address == 0x0f50)
+		uw_table_duty[address == 0x0f50] = 0;
 	return status;
 }
 int uniwill_write_ec_ram(u16 address, u8 data)
@@ -193,6 +206,33 @@ int uniwill_write_ec_ram(u16 address, u8 data)
 	return status;
 }
 EXPORT_SYMBOL(uniwill_write_ec_ram);
+
+/* GM6PX0X: tccd repeats both targets every second. Only the RAM curve
+ * point can be coalesced. The live command and FULL check still run on
+ * every request. Never extend the refresh deadline on a cache hit. */
+static int uw_write_fan_table_target(u16 address, u8 duty)
+{
+	static u64 refresh_ns[2];
+	unsigned int fan = address == 0x0f50;
+	int status = 0;
+
+	if (!dmi_match(DMI_SYS_VENDOR, "MECHREVO") ||
+	    !dmi_match(DMI_BOARD_NAME, "GM6PX0X") ||
+	    !dmi_match(DMI_BIOS_VERSION, "N.1.09MRO07") ||
+	    (address != 0x0f20 && address != 0x0f50) || !duty)
+		return uniwill_write_ec_ram(address, duty);
+
+	mutex_lock(&uniwill_ec_transaction_lock);
+	if (uw_table_duty[fan] != duty || ktime_get_boottime_ns() >= refresh_ns[fan]) {
+		status = uniwill_write_ec_ram_unlocked(address, duty);
+		if (!status) {
+			uw_table_duty[fan] = duty;
+			refresh_ns[fan] = ktime_get_boottime_ns() + 5ULL * NSEC_PER_SEC;
+		}
+	}
+	mutex_unlock(&uniwill_ec_transaction_lock);
+	return status;
+}
 
 int uniwill_update_ec_ram(u16 address, u8 clear_mask, u8 set_mask)
 {
@@ -2617,7 +2657,7 @@ static u32 uw_set_fan_locked(u32 fan_index, u8 fan_speed)
 				fan_speed = 1;
 			}
 
-			status = uniwill_write_ec_ram(addr_for_fan, fan_speed & 0xff);
+			status = uw_write_fan_table_target(addr_for_fan, fan_speed);
 			if (!status)
 				status = direct_fan_control(fan_index, fan_speed, false);
 			if (status) {

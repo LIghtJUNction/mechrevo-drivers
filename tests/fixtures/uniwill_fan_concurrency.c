@@ -170,6 +170,8 @@ static int uniwill_write_ec_ram(u16 address, u8 value)
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"
+/* The mocked transport performs every table write on unqualified boards. */
+#define uw_write_fan_table_target uniwill_write_ec_ram
 /* @DRIVER_FUNCTIONS@ */
 #pragma GCC diagnostic pop
 

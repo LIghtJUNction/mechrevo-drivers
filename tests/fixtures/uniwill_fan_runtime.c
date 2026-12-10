@@ -159,6 +159,17 @@ static void cancel_delayed_work_sync(struct delayed_work *work)
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"
+static DEFINE_MUTEX(uniwill_ec_transaction_lock);
+static u8 uw_table_duty[2];
+typedef uint64_t u64;
+#define NSEC_PER_SEC 1000000000ULL
+static u64 now_ns;
+static u64 ktime_get_boottime_ns(void) { return now_ns; }
+enum { DMI_SYS_VENDOR, DMI_BOARD_NAME, DMI_BIOS_VERSION };
+static const char *dmi[] = { "MECHREVO", "GM6PX0X", "other" };
+static bool dmi_match(int key, const char *s) { return strcmp(dmi[key], s) == 0; }
+#define uniwill_write_ec_ram_unlocked uniwill_write_ec_ram
+
 /* @DRIVER_FUNCTIONS@ */
 #pragma GCC diagnostic pop
 
@@ -551,6 +562,31 @@ int main(int argc, char **argv)
         assert(uw_set_fan(1, 100) == 0);
         assert(ec[0x0f50] == 100 && ec[0x1809] == 100);
         assert_cached(83, 100);
+    } else if (strcmp(test, "table_refresh") == 0) {
+        fans_initialized = true;
+        ec[0x0751] = 0;
+        /* Same board, different firmware must still write every time. */
+        assert(uw_set_fan(0, 50) == 0 && uw_set_fan(0, 50) == 0 && writes == 4);
+        dmi[DMI_BIOS_VERSION] = "N.1.09MRO07";
+        for (int second = 0; second <= 5; ++second) {
+            clear_trace();
+            now_ns = second * NSEC_PER_SEC;
+            assert(uw_set_fan(0, 50) == 0 && uw_set_fan(1, 50) == 0);
+            assert(reads == 2 && writes == ((second == 0 || second == 5) ? 4 : 2));
+            assert(events[0].kind == 'r' && events[0].address == 0x0751);
+            assert(events[event_count / 2 - 1].address == 0x1804);
+            assert(events[event_count - 1].address == 0x1809);
+        }
+        clear_trace();
+        assert(uw_set_fan(1, 91) == 0 && writes == 2 && ec[0x0f50] == 91);
+        assert(uw_set_fan(0, 0) == 0 && writes == 4 && ec[0x0f20] == 1);
+        assert(uw_set_fan(0, 0) == 0 && writes == 5 && ec[0x1804] == 1);
+        ec[0x0751] = 0x40;
+        assert((int)uw_set_fan(1, 91) == -EBUSY && writes == 5);
+        ec[0x0751] = 0;
+        target_failure_address = 0x1809; target_failures = 1;
+        assert((int)uw_set_fan(1, 91) == -ETIMEDOUT);
+        assert(!fans_initialized && direct_fan_control_suspend);
     } else if (strcmp(test, "fan_errors") == 0) {
         /* Include every initialization operation through the exported helper. */
         ec[0x0751] = 0x11;

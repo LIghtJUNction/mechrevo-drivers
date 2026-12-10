@@ -53,6 +53,9 @@ class UniwillECTransaction(unittest.TestCase):
                                 timeout=30, preexec_fn=no_core)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_raw_writes_mode_changes_and_transport_errors_invalidate_table(self):
+        self.check_case('invalidate_table')
+
     def test_all_16777216_initial_clear_set_byte_combinations(self):
         self.check_case('all_bytes_masks')
 
