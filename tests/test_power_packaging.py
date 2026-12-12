@@ -19,6 +19,12 @@ RAPL_MODULES = (
     b"intel_rapl_msr\nprocessor_thermal_device_pci\ncoretemp\nx86_pkg_temp_thermal\n"
 )
 PAYLOAD = {
+    "scripts/mechrevo_pcie.py": (
+        "usr/bin/mechrevo-pcie", b"#!/usr/bin/python3 -I\n# frozen PCIe tool\n", 0o755,
+    ),
+    "docs/PCIE.md": (
+        "usr/share/doc/mechrevo-power-control/PCIE.md", b"Frozen PCIe documentation.\n", 0o644,
+    ),
     "scripts/60-mechrevo-rapl.conf": (
         "usr/lib/modules-load.d/60-mechrevo-rapl.conf", RAPL_MODULES, 0o644,
     ),
@@ -132,9 +138,12 @@ class PowerPackaging(unittest.TestCase):
         self.assertEqual(metadata["pkgbase"], [PKGNAME])
         self.assertEqual(metadata["pkgname"], [PKGNAME])
         self.assertEqual(metadata["pkgver"], ["0.1.0"])
-        self.assertEqual(metadata["pkgrel"], ["23"])
+        self.assertEqual(metadata["pkgrel"], ["24"])
         self.assertEqual(metadata["arch"], ["x86_64"])
         self.assertEqual(metadata["depends"], ["python", "thermald=2:2.5.13", "systemd"])
+        self.assertEqual(metadata["optdepends"], [
+            "nvidia-utils: CUDA transfers and GPU telemetry for mechrevo-pcie",
+        ])
         self.assertEqual(metadata["makedepends"], ["git"])
         self.assertEqual(metadata["license"], ["GPL-2.0-or-later"])
         self.assertEqual(metadata["source"], [

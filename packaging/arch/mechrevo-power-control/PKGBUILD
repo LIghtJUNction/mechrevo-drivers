@@ -10,18 +10,19 @@
 
 pkgname=mechrevo-power-control
 pkgver=0.1.0
-pkgrel=23
-pkgdesc='Qualified CPU package power ceiling control for MECHREVO GM6PX0X'
+pkgrel=24
+pkgdesc='CPU power control and PCIe diagnostics for MECHREVO GM6PX0X'
 arch=('x86_64')
 url='https://github.com/LIghtJUNction/mechrevo-drivers'
 license=('GPL-2.0-or-later')
 # The native thermald control paths were qualified against this upstream version.
 # Omitting pkgrel accepts distribution rebuilds, including 2:2.5.13-1.1.
 depends=('python' 'thermald=2:2.5.13' 'systemd')
+optdepends=('nvidia-utils: CUDA transfers and GPU telemetry for mechrevo-pcie')
 makedepends=('git')
 options=('!strip' '!debug' '!lto')
 
-_source_commit=${MECHREVO_POWER_COMMIT-6cbf6f3d56e99d874ae2d89e2a13921493d468e3}
+_source_commit=${MECHREVO_POWER_COMMIT-934509d1097c22ba501beff1fd554fe0cf1e57b3}
 _source_url=${MECHREVO_POWER_SOURCE:-"${url}.git"}
 if [[ ! $_source_commit =~ ^[0-9a-f]{40}$ ]]; then
     printf '%s\n' 'Set MECHREVO_POWER_COMMIT to a reviewed full 40-character Git commit.' >&2
@@ -38,6 +39,7 @@ prepare() {
     fi
     local file
     for file in scripts/mechrevo-power scripts/mechrevo_power.py \
+        scripts/mechrevo_pcie.py docs/PCIE.md \
         scripts/60-mechrevo-rapl.conf \
         scripts/mechrevo-thermal scripts/mechrevo_thermal.py \
         scripts/mechrevo-peak-trial scripts/peak_limit_trial.py \
@@ -54,6 +56,8 @@ package() {
     install -dm700 "${pkgdir}/var/lib/mechrevo-power"
     install -Dm644 scripts/60-mechrevo-rapl.conf \
         "${pkgdir}/usr/lib/modules-load.d/60-mechrevo-rapl.conf"
+    install -Dm755 scripts/mechrevo_pcie.py "${pkgdir}/usr/bin/mechrevo-pcie"
+    install -Dm644 docs/PCIE.md "${pkgdir}/usr/share/doc/${pkgname}/PCIE.md"
     install -Dm755 scripts/mechrevo-power "${pkgdir}/usr/bin/mechrevo-power"
     install -Dm644 scripts/mechrevo_power.py \
         "${pkgdir}/usr/lib/mechrevo-power-control/mechrevo_power.py"
