@@ -31,14 +31,16 @@ class Domain(str, Enum):
 
 
 PATTERNS: dict[Domain, tuple[str, ...]] = {
-    Domain.POWER: ("test_mechrevo_power.py", "test_power_*.py", "test_peak_limit_trial.py"),
-    Domain.THERMAL: ("test_mechrevo_thermal.py", "test_analyze_thermal.py", "test_gpu_pm_trial.py"),
+    Domain.POWER: ("test_mechrevo_power.py", "test_power_*.py", "test_peak_limit_trial.py",
+                   "test_mechrevo_pcie.py"),
+    Domain.THERMAL: ("test_mechrevo_thermal.py", "test_analyze_thermal.py", "test_gpu_pm_trial.py",
+                     "test_mechrevo_greeter_fan.py"),
     Domain.TCC: ("test_tcc_*.py",),
     Domain.THERMALD: ("test_thermald_*.py",),
     Domain.DRIVER: ("test_uniwill_*.py", "test_clevo_ioctl_runtime.py", "test_nvidia_power_runtime.py",
                     "test_mechrevo_ec*.py", "test_compare_ec_paths.py", "test_factory_policy_probe.py",
                     "test_driver_quality_runtime.py", "test_platform_driver_quality.py",
-                    "test_peripheral_driver_failures.py"),
+                    "test_peripheral_driver_failures.py", "test_upstream_release.py"),
     Domain.CONSOLE: ("test_console_*.py", "test_mechrevo_catalog.py", "test_mechrevo_hotkey.py",
                      "test_mechrevo_touchpad.py", "test_keyboard_schedule.py"),
     Domain.FAN_AUDIO: ("test_analyze_fan_audio.py",),

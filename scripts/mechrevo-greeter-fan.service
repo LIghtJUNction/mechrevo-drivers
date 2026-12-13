@@ -1,16 +1,21 @@
 [Unit]
 Description=MECHREVO firmware fan control at the idle SDDM greeter
 After=tccd.service display-manager.service thermald.service
+OnSuccess=mechrevo-greeter-fan-recovery.service
+OnFailure=mechrevo-greeter-fan-recovery.service
 ConditionPathExists=/sys/module/tuxedo_io/parameters/mechrevo_ec_temp
 
 [Service]
 Type=exec
 RuntimeDirectory=mechrevo-greeter-fan
 RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
 UMask=0077
+# Refuse takeover if the recovery unit was not installed with this guard.
+ExecCondition=/usr/bin/systemctl --quiet cat mechrevo-greeter-fan-recovery.service
 ExecCondition=/usr/bin/systemctl is-active --quiet thermald.service
 ExecCondition=/usr/bin/systemctl is-active --quiet tccd.service
 ExecStart=/usr/local/libexec/mechrevo-greeter-fan
-ExecStopPost=/usr/local/libexec/mechrevo-greeter-fan restore
+ExecStopPost=/usr/local/libexec/mechrevo-greeter-fan prepare-restore
 Restart=no
 TimeoutStopSec=15s

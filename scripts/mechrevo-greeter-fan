@@ -1,6 +1,6 @@
 #!/usr/bin/python3 -I
 # SPDX-License-Identifier: GPL-2.0+
-"""Use the OEM fan curve only at the SDDM greeter on a qualified GM6PX0X."""
+"""Use the OEM fan curve only at the SDDM greeter on an explicitly matched GM6PX0X (hardware unverified)."""
 import json
 from pathlib import Path
 import subprocess
@@ -12,6 +12,7 @@ GPU = Path('/sys/bus/pci/devices/0000:01:00.0/power/runtime_status')
 AC = Path('/sys/class/power_supply/AC0/online')
 CONFIG = Path('/etc/tcc/settings')
 VIEW = Path('/run/mechrevo-greeter-fan/settings')
+PENDING = VIEW.with_name('restore-pending')
 TCC = 'com.tuxedocomputers.tccd'
 LOGIN = 'org.freedesktop.login1'
 OFFICE = 'mechrevo_office'
@@ -33,22 +34,48 @@ def eligible(settings, profile, collecting):
             profile == OFFICE and not collecting)
 
 
+def prepare_restore():
+    # Persist the obligation before removing the path. A running tccd can
+    # still have the old inode bind-mounted until it exits.
+    if VIEW.exists():
+        PENDING.touch()
+        VIEW.unlink()
+    return PENDING.exists()
+
+
 def software():
-    # ExecStopPost also runs if the guard dies. TCC's private mount goes
-    # away with its process. Leave the user's real settings untouched.
-    if not VIEW.exists():
+    if not prepare_restore():
         return
-    VIEW.unlink()
     state = subprocess.run(['systemctl', 'is-system-running'], capture_output=True,
                            text=True, timeout=5).stdout.strip()
-    if state not in ('stopping', 'offline'):
-        print('Restoring the normal TCC configuration', flush=True)
-        subprocess.run(['systemctl', '--no-block', 'restart', 'tccd.service'],
-                       timeout=8, check=True)
+    if state in ('stopping', 'offline'):
+        return  # No restart during shutdown; /run is cleared on reboot.
+    if state not in ('initializing', 'starting', 'running', 'degraded', 'maintenance'):
+        raise RuntimeError('Cannot confirm system state for TCC recovery')
+    print('Restoring the normal TCC configuration', flush=True)
+    # Run in the separate recovery unit, not the guard's stop job.
+    subprocess.run(['systemctl', 'restart', 'tccd.service'], timeout=18, check=True)
+    import dbus
+    bus = dbus.SystemBus()
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            api = dbus.Interface(bus.get_object(TCC, '/com/tuxedocomputers/tccd',
+                                                introspect=False), TCC)
+            live = json.loads(api.GetSettingsJSON(timeout=3))
+            if live == json.loads(read(CONFIG)):
+                PENDING.unlink()
+                print('Normal TCC configuration confirmed', flush=True)
+                return
+        except (dbus.DBusException, OSError, ValueError):
+            pass  # Startup may not have exposed the API yet.
+        if time.monotonic() >= deadline:
+            raise RuntimeError('TCC did not confirm normal settings; recovery pending')
+        time.sleep(1)
 
 
 def monitor():
-    if not qualified():
+    if PENDING.exists() or VIEW.exists() or not qualified():
         return
     import dbus
     bus = dbus.SystemBus()
@@ -98,6 +125,8 @@ def monitor():
     tmp.write_text(json.dumps(temporary))
     if not safe(62000) or read(GPU) != 'suspended' or json.loads(read(CONFIG)) != original:
         return
+    # Record recovery before publishing the temporary bind-mount source.
+    PENDING.touch()
     tmp.replace(VIEW)
     subprocess.run(['systemctl', 'restart', 'tccd.service'], check=True, timeout=18)
     # TCC briefly probes the GPU at startup. Keep checking login and
@@ -126,6 +155,8 @@ def monitor():
 if __name__ == '__main__':
     if sys.argv[1:] == ['restore']:
         software()
+    elif sys.argv[1:] == ['prepare-restore']:
+        prepare_restore()
     elif not sys.argv[1:]:
         import dbus
         try:

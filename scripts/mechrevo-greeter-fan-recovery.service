@@ -1,0 +1,14 @@
+[Unit]
+Description=Restore and confirm normal MECHREVO TCC fan control
+After=mechrevo-greeter-fan.service
+ConditionPathExists=|/run/mechrevo-greeter-fan/restore-pending
+ConditionPathExists=|/run/mechrevo-greeter-fan/settings
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/local/libexec/mechrevo-greeter-fan restore
+Restart=on-failure
+RestartSec=5s
+TimeoutStartSec=45s

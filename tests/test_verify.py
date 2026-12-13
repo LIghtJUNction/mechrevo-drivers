@@ -193,14 +193,17 @@ class VerificationTests(unittest.TestCase):
             "driver": (
                 "test_driver_quality_runtime.py", "test_platform_driver_quality.py",
                 "test_peripheral_driver_failures.py", "test_uniwill_verifier_existing.py",
+                "test_upstream_release.py",
             ),
+            "power": ("test_mechrevo_pcie.py", "test_mechrevo_power.py"),
+            "thermal": ("test_mechrevo_greeter_fan.py", "test_mechrevo_thermal.py"),
             "console": (
                 "test_keyboard_schedule.py", "test_mechrevo_touchpad.py",
                 "test_console_verifier_existing.py",
             ),
         }
         files = {name for names in expected.values() for name in names}
-        files.add("test_power_verifier_outside.py")
+        files.add("test_unselected_verifier.py")
         previous = {Path(name).stem: sys.modules.pop(Path(name).stem, None) for name in files}
 
         def restore_modules():
@@ -212,7 +215,7 @@ class VerificationTests(unittest.TestCase):
         self.addCleanup(restore_modules)
         for name in files:
             body = ("raise AssertionError('unrelated domain must not load')\n"
-                    if name == "test_power_verifier_outside.py" else
+                    if name == "test_unselected_verifier.py" else
                     "import unittest\nclass T(unittest.TestCase):\n def test_selected(self): pass\n")
             (self.root / "tests" / name).write_text(body)
 
