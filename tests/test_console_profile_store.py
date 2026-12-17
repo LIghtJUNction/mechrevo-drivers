@@ -253,7 +253,7 @@ class ShippedFanDefaultsTests(unittest.TestCase):
         exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), 'exec'), self.ns)
         self.sync = self.ns['sync_oem_profiles']
 
-    def test_new_store_keeps_all_operating_modes_above_low_speed_floor(self):
+    def test_new_store_preserves_other_floors_and_disables_turbo_floor(self):
         self.sync()
         profiles = {p['id']: p for p in json.loads(self.path.read_bytes())}
         for name in ('office', 'gaming', 'turbo'):
@@ -261,7 +261,7 @@ class ShippedFanDefaultsTests(unittest.TestCase):
                 fan = profiles['mechrevo_' + name]['fan']
                 self.assertTrue(fan['useControl'])
                 self.assertNotEqual(fan['fanProfile'], 'Custom')  # TCC ignores floors for custom curves.
-                self.assertEqual(fan['minimumFanspeed'], 50 if name == 'turbo' else 60)
+                self.assertEqual(fan['minimumFanspeed'], 0 if name == 'turbo' else 60)
                 self.assertEqual(fan['maximumFanspeed'], 100)
         quiet = profiles['mechrevo_gaming_quiet']['fan']
         self.assertEqual(quiet['fanProfile'], 'Balanced')
@@ -320,7 +320,7 @@ class ShippedFanDefaultsTests(unittest.TestCase):
         floors = {profile['id']: profile['fan']['minimumFanspeed'] for profile in profiles[1:]}
         self.assertEqual(floors, {
             'mechrevo_gaming': 60, 'mechrevo_gaming_quiet': 50,
-            'mechrevo_turbo': 50, 'mechrevo_fan_boost': 100,
+            'mechrevo_turbo': 0, 'mechrevo_fan_boost': 100,
         })
         before = self.path.read_bytes()
         self.sync()

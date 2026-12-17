@@ -274,7 +274,7 @@ MECHREVO_PROFILES = [
         "fan": {
             "useControl": True,
             "fanProfile": "Freezy",
-            "minimumFanspeed": 50,
+            "minimumFanspeed": 0,
             "maximumFanspeed": 100,
             "offsetFanspeed": 0,
             "customFanCurve": {
