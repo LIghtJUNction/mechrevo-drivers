@@ -261,7 +261,7 @@ class ShippedFanDefaultsTests(unittest.TestCase):
                 fan = profiles['mechrevo_' + name]['fan']
                 self.assertTrue(fan['useControl'])
                 self.assertNotEqual(fan['fanProfile'], 'Custom')  # TCC ignores floors for custom curves.
-                self.assertGreaterEqual(fan['minimumFanspeed'], 60)
+                self.assertEqual(fan['minimumFanspeed'], 50 if name == 'turbo' else 60)
                 self.assertEqual(fan['maximumFanspeed'], 100)
         quiet = profiles['mechrevo_gaming_quiet']['fan']
         self.assertEqual(quiet['fanProfile'], 'Balanced')
@@ -317,11 +317,11 @@ class ShippedFanDefaultsTests(unittest.TestCase):
         self.sync()
         profiles = json.loads(self.path.read_bytes())
         self.assertEqual(profiles[0], office)
-        for profile in profiles[1:]:
-            minimum = profile['fan']['minimumFanspeed']
-            self.assertGreaterEqual(minimum, 50)
-            if profile['id'] != 'mechrevo_gaming_quiet':
-                self.assertGreaterEqual(minimum, 60)
+        floors = {profile['id']: profile['fan']['minimumFanspeed'] for profile in profiles[1:]}
+        self.assertEqual(floors, {
+            'mechrevo_gaming': 60, 'mechrevo_gaming_quiet': 50,
+            'mechrevo_turbo': 50, 'mechrevo_fan_boost': 100,
+        })
         before = self.path.read_bytes()
         self.sync()
         self.assertEqual(self.path.read_bytes(), before)
