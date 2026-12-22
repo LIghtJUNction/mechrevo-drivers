@@ -170,6 +170,13 @@ static const char *dmi[] = { "MECHREVO", "GM6PX0X", "other" };
 static bool dmi_match(int key, const char *s) { return strcmp(dmi[key], s) == 0; }
 #define uniwill_write_ec_ram_unlocked uniwill_write_ec_ram
 
+static int selected_writes;
+static int uniwill_write_ec_ram_sel(u16 address, u8 value, bool direct)
+{
+    assert(direct);
+    ++selected_writes;
+    return uniwill_write_ec_ram(address, value);
+}
 /* @DRIVER_FUNCTIONS@ */
 #pragma GCC diagnostic pop
 
@@ -181,6 +188,10 @@ _Static_assert(_Generic(&uw_set_fan_auto, u32 (*)(void): 1, default: 0),
 
 static void reset(bool universal)
 {
+    dmi[DMI_SYS_VENDOR] = "MECHREVO";
+    dmi[DMI_BOARD_NAME] = "GM6PX0X";
+    dmi[DMI_BIOS_VERSION] = "other";
+    selected_writes = 0;
     memset(ec, 0, sizeof(ec));
     memset(events, 0, sizeof(events));
     event_count = reads = writes = sleeps = schedules = cancellations = errors = 0;
@@ -337,7 +348,47 @@ int main(int argc, char **argv)
     assert(argc == 2);
     const char *test = argv[1];
     reset(true);
-    if (strcmp(test, "retry_invalid") == 0) {
+    if (strcmp(test, "tuxedo_timing") == 0) {
+        const char *boards[] = {"XxHP4NAx", "XxKK4NAx_XxSP4NAx", "XxGP4NAx", "other"};
+        for (int b = 0; b < 4; ++b) {
+            reset(false);
+            dmi[DMI_SYS_VENDOR] = "TUXEDO";
+            dmi[DMI_BOARD_NAME] = boards[b];
+            assert(uw_set_fan(0, 110) == 0);
+            assert(selected_writes == 100 && sleeps == 51);
+            for (int i = 0; i < sleeps; ++i) assert(sleep_values[i] == 1);
+            assert(ec[0x1804] == 110 && ec[0x1809] == 97);
+            assert(schedules == 1 && schedule_values[0] == (b < 3 ? 20000 : 3000000));
+            clear_trace(); selected_writes = 0;
+            run_worker();
+            if (b < 3) {
+                const u16 regs[] = {0x085f, 0x9168, 0x9169};
+                const u8 vals[] = {0, 255, 255};
+                check_writes(regs, vals, 3);
+                assert(reads == 0 && writes == 3 && selected_writes == 0);
+                assert(schedules == 1 && schedule_values[0] == 20000);
+                clear_trace(); exact_fail_event = 1;
+                run_worker();
+                assert(writes == 2 && errors == 1 && direct_fan_control_restart_needed);
+                clear_trace();
+                run_worker();
+                assert(!direct_fan_control_restart_needed && selected_writes == 100);
+            } else {
+                assert(selected_writes == 100 && schedule_values[0] == 3000000);
+            }
+        }
+        reset(false);
+        dmi[DMI_SYS_VENDOR] = "MECHREVO";
+        dmi[DMI_BOARD_NAME] = boards[0];
+        assert(uw_set_fan(0, 110) == 0);
+        assert(selected_writes == 0 && sleeps == 11 && schedule_values[0] == 3000000);
+        reset(false);
+        dmi[DMI_SYS_VENDOR] = "TUXEDO";
+        dmi[DMI_BOARD_NAME] = boards[0];
+        exact_fail_event = 4;
+        assert((int)uw_set_fan(0, 110) == -ETIMEDOUT);
+        assert(schedules == 0 && direct_fan_control_restart_needed);
+    } else if (strcmp(test, "retry_invalid") == 0) {
         assert(uniwill_write_ec_ram_with_retry(0x1234, 42, 0) == -EINVAL);
         assert(uniwill_write_ec_ram_with_retry(0x1234, 42, -3) == -EINVAL);
         assert(event_count == 0 && sleeps == 0);

@@ -184,6 +184,16 @@ static int uniwill_write_ec_ram(u16 address, u8 value)
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 /* The mocked transport performs every table write on unqualified boards. */
 #define uw_write_fan_table_target uniwill_write_ec_ram
+enum { DMI_SYS_VENDOR, DMI_BOARD_NAME };
+static bool __attribute__((unused)) dmi_match(int field, const char *value)
+{
+    return strcmp(value, field == DMI_SYS_VENDOR ? "MECHREVO" : "GM6PX0X") == 0;
+}
+static int __attribute__((unused)) uniwill_write_ec_ram_sel(u16 address, u8 value, bool direct)
+{
+    assert(direct);
+    return uniwill_write_ec_ram(address, value);
+}
 /* @DRIVER_FUNCTIONS@ */
 #pragma GCC diagnostic pop
 /* @HAS_TDP_PROVIDER@ */

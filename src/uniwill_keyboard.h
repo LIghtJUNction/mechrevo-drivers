@@ -163,6 +163,25 @@ int uniwill_read_ec_ram_with_retry(u16 address, u8 *data, int retries)
 }
 EXPORT_SYMBOL(uniwill_read_ec_ram_with_retry);
 
+int uniwill_read_ec_ram_sel(u16 address, u8 *data, bool uniwill_ec_direct_overwrite)
+{
+	int status;
+
+	mutex_lock(&uniwill_ec_transaction_lock);
+	if (!IS_ERR_OR_NULL(uniwill_interfaces.wmi) &&
+	    uniwill_interfaces.wmi->read_ec_ram_sel)
+		status = uniwill_interfaces.wmi->read_ec_ram_sel(address, data,
+							 uniwill_ec_direct_overwrite);
+	else
+		status = -EIO;
+
+	if (status || (address == 0x0751 && data && (*data & 0x40)))
+		uw_table_duty[0] = uw_table_duty[1] = 0;
+	mutex_unlock(&uniwill_ec_transaction_lock);
+	return status;
+}
+EXPORT_SYMBOL(uniwill_read_ec_ram_sel);
+
 static int uniwill_read_ec_ram_u16(u16 hibyte_address, u16 lobyte_address, u16 *data) {
 	int result;
 	u8 hi, lo;
@@ -277,6 +296,28 @@ int uniwill_write_ec_ram_with_retry(u16 address, u8 data, int retries)
 	return status;
 }
 EXPORT_SYMBOL(uniwill_write_ec_ram_with_retry);
+
+int uniwill_write_ec_ram_sel(u16 address, u8 data, bool uniwill_ec_direct_overwrite)
+{
+	int status;
+
+	mutex_lock(&uniwill_ec_transaction_lock);
+	if (!IS_ERR_OR_NULL(uniwill_interfaces.wmi) &&
+	    uniwill_interfaces.wmi->write_ec_ram_sel)
+		status = uniwill_interfaces.wmi->write_ec_ram_sel(address, data,
+							 uniwill_ec_direct_overwrite);
+	else
+		status = -EIO;
+
+	if (status || address == 0x0751 || address == 0x0741 ||
+	    address == 0x07c5 || address == 0x07c6)
+		uw_table_duty[0] = uw_table_duty[1] = 0;
+	else if (address == 0x0f20 || address == 0x0f50)
+		uw_table_duty[address == 0x0f50] = 0;
+	mutex_unlock(&uniwill_ec_transaction_lock);
+	return status;
+}
+EXPORT_SYMBOL(uniwill_write_ec_ram_sel);
 
 
 int uniwill_wmi_evaluate(u8 function, u32 arg, u32 *return_buffer)
@@ -907,6 +948,9 @@ static int uw_has_charging_profile(bool *status)
 		|| dmi_match(DMI_BOARD_NAME, "LAPQC71A")
 		|| dmi_match(DMI_BOARD_NAME, "LAPQC71B")
 		|| dmi_match(DMI_PRODUCT_NAME, "A60 MUV")
+		// Devices chosen not to expose feature for example due to
+		// buggy behaviour
+		|| dmi_match(DMI_BOARD_NAME, "XxGP4NAx")
 	;
 
 	if (not_supported_device) {
@@ -1169,6 +1213,8 @@ static int is_auto_boot_and_powershare_supported(bool *status)
 		  dmi_match(DMI_BOARD_NAME, "XxHP4NAx") ||
 		  dmi_match(DMI_BOARD_NAME, "XxKK4NAx_XxSP4NAx") ||
 		  dmi_match(DMI_BOARD_NAME, "XxAR4NAx") ||
+		  // IBP Gen11
+		  dmi_match(DMI_BOARD_NAME, "XxGP4NAx") ||
 
 		  // Stellaris Gen6
 		  dmi_match(DMI_BOARD_NAME, "GM6IXxB_MB1") ||
@@ -1883,6 +1929,9 @@ static int has_universal_ec_fan_control(void) {
 		|| dmi_match(DMI_BOARD_NAME, "XxAR4NAx")
 		|| dmi_match(DMI_BOARD_NAME, "X6FR5xxY")
 		|| dmi_match(DMI_BOARD_NAME, "X5AR45xS")
+		|| dmi_match(DMI_BOARD_NAME, "XxHP4NAx")
+		|| dmi_match(DMI_BOARD_NAME, "XxKK4NAx_XxSP4NAx")
+		|| dmi_match(DMI_BOARD_NAME, "XxGP4NAx")
 	;
 
 	if (universal_fan_control_exception) {
@@ -1952,6 +2001,7 @@ struct uniwill_device_features_t *uniwill_get_device_features(void)
 		|| dmi_match(DMI_BOARD_NAME, "XxHP4NAx")
 		|| dmi_match(DMI_BOARD_NAME, "XxKK4NAx_XxSP4NAx")
 		|| dmi_match(DMI_BOARD_NAME, "XxAR4NAx")
+		|| dmi_match(DMI_BOARD_NAME, "XxGP4NAx")
 
 		// Note: XMG Fusion removed for now, seem to have
 		// neither same power profile control nor TDP set
@@ -1987,8 +2037,6 @@ struct uniwill_device_features_t *uniwill_get_device_features(void)
 		|| dmi_match(DMI_PRODUCT_SKU, "STELLSL15A06")
 		|| dmi_match(DMI_BOARD_NAME, "GXxMRXx")
 		|| dmi_match(DMI_BOARD_NAME, "GXxHRXx")
-		|| dmi_match(DMI_BOARD_NAME, "XxHP4NAx")
-		|| dmi_match(DMI_BOARD_NAME, "XxKK4NAx_XxSP4NAx")
 		|| dmi_match(DMI_BOARD_NAME, "X5KK45xS_X5SP45xS")
 		|| dmi_match(DMI_BOARD_NAME, "X6KK45xU_X6SP45xU")
 		|| dmi_match(DMI_BOARD_NAME, "X6AR55xU")
@@ -2513,31 +2561,64 @@ EXPORT_SYMBOL(uw_init_fan);
 /* State is already held by both public commands and the maintenance worker.
  * This is a bounded sequence of transport calls, not an atomic transaction or
  * a mechanical-speed guarantee; transport latency is not bounded here. */
+static int uw_direct_fan_short_timer(void)
+{
+	return dmi_match(DMI_SYS_VENDOR, "TUXEDO") &&
+		(dmi_match(DMI_BOARD_NAME, "XxHP4NAx") ||
+		 dmi_match(DMI_BOARD_NAME, "XxKK4NAx_XxSP4NAx") ||
+		 dmi_match(DMI_BOARD_NAME, "XxGP4NAx"));
+}
+
+static int uw_reset_direct_fan_counters_locked(void)
+{
+	int status;
+
+	lockdep_assert_held(&uniwill_fan_state_lock);
+	status = uniwill_write_ec_ram(0x085f, 0x00);
+	if (!status)
+		status = uniwill_write_ec_ram(0x9168, 0xff);
+	if (!status)
+		status = uniwill_write_ec_ram(0x9169, 0xff);
+	return status;
+}
+
 static int uw_restart_direct_fan_control_locked(u8 fan0, u8 fan1)
 {
 	int i, status;
 	u16 addr_fan0 = 0x1804;
 	u16 addr_fan1 = 0x1809;
+	bool fast = dmi_match(DMI_SYS_VENDOR, "TUXEDO");
+	bool short_timer = uw_direct_fan_short_timer();
 
 	lockdep_assert_held(&uniwill_fan_state_lock);
 	status = set_full_fan_mode_locked(false);
 	if (status)
 		return status;
-	msleep(10);
+	msleep(fast ? 1 : 10);
 	status = set_full_fan_mode_locked(true);
 	if (status)
 		return status;
 
 	// Attempt to write both fans as quick as possible before complete ramp-up
 	pr_debug("prevent ramp-up start\n");
-	for (i = 0; i < 10; ++i) {
-		status = uniwill_write_ec_ram(addr_fan0, fan0);
+	for (i = 0; i < (fast ? 50 : 10); ++i) {
+		if (short_timer) {
+			status = uniwill_write_ec_ram(0x9168, 0xff);
+			if (status)
+				return status;
+			status = uniwill_write_ec_ram(0x9169, 0xff);
+			if (status)
+				return status;
+		}
+		status = fast ? uniwill_write_ec_ram_sel(addr_fan0, fan0, true)
+			      : uniwill_write_ec_ram(addr_fan0, fan0);
 		if (status)
 			return status;
-		status = uniwill_write_ec_ram(addr_fan1, fan1);
+		status = fast ? uniwill_write_ec_ram_sel(addr_fan1, fan1, true)
+			      : uniwill_write_ec_ram(addr_fan1, fan1);
 		if (status)
 			return status;
-		msleep(10);
+		msleep(fast ? 1 : 10);
 	}
 	pr_debug("prevent ramp-up done\n");
 	return 0;
@@ -2552,7 +2633,10 @@ static void restart_direct_fan_control_work_handler(struct work_struct *work)
 		goto unlock;
 	pr_debug("restart fan control\n");
 
-	status = uw_restart_direct_fan_control_locked(direct_fan_control_current_value_fan0,
+	if (uw_direct_fan_short_timer() && !direct_fan_control_restart_needed)
+		status = uw_reset_direct_fan_counters_locked();
+	else
+		status = uw_restart_direct_fan_control_locked(direct_fan_control_current_value_fan0,
 						    direct_fan_control_current_value_fan1);
 	if (status)
 		goto failed;
@@ -2566,7 +2650,7 @@ failed:
 
 reschedule:
 	if (!uniwill_fan_work_paused && !uniwill_fan_removed && uniwill_pm_ready && !uniwill_pm_suspended)
-		schedule_delayed_work(&direct_fan_control_restart_delayed_work, msecs_to_jiffies(50 * 60 * 1000));
+		schedule_delayed_work(&direct_fan_control_restart_delayed_work, msecs_to_jiffies(uw_direct_fan_short_timer() ? 20 * 1000 : 50 * 60 * 1000));
 unlock:
 	mutex_unlock(&uniwill_fan_state_lock);
 }
@@ -2603,7 +2687,7 @@ static int direct_fan_control(u32 fan_index, u8 fan_speed, bool prevent_rampup)
 		/* Only periodic maintenance remains asynchronous. The initial or
 		 * recovery command reports every required transport error itself. */
 		schedule_delayed_work(&direct_fan_control_restart_delayed_work,
-				      msecs_to_jiffies(50 * 60 * 1000));
+				      msecs_to_jiffies(uw_direct_fan_short_timer() ? 20 * 1000 : 50 * 60 * 1000));
 	} else {
 		status = uniwill_write_ec_ram(addr_for_fan, fan_speed & 0xff);
 		if (status)

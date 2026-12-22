@@ -61,7 +61,8 @@ class UniwillWmiRuntime(unittest.TestCase):
         functions = [function(wmi, name) for name in (
             "uw_wmi_ec_evaluate", "uw_ec_read_addr_wmi", "uw_ec_write_addr_wmi",
             "uw_ec_read_addr_direct", "uw_ec_write_addr_direct",
-            "uw_wmi_read_ec_ram", "uw_wmi_write_ec_ram",
+            "uw_wmi_read_ec_ram_sel", "uw_wmi_read_ec_ram",
+            "uw_wmi_write_ec_ram_sel", "uw_wmi_write_ec_ram",
         )]
         fixture = (ROOT / "tests/fixtures/uniwill_wmi_runtime.c").read_text()
         fixture = fixture.replace("/* @DRIVER_DECLARATIONS@ */", "\n\n".join(declarations))

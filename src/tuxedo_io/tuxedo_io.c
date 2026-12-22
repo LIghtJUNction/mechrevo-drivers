@@ -395,13 +395,23 @@ static long clevo_ioctl_interface(struct file *file, unsigned int cmd, unsigned 
 			copy_result = copy_to_user((int32_t *) arg, &result, sizeof(result));
 			break;
 		case R_CL_FANINFO2:
-			status = clevo_evaluate_method(CLEVO_CMD_GET_FANINFO2, 0, &result);
+			/* Aura Gen5 presents its paired fans as one logical fan. */
+			if (dmi_match(DMI_BOARD_NAME, "V7xxTUx")) {
+				result = 0;
+				status = 0;
+			} else
+				status = clevo_evaluate_method(CLEVO_CMD_GET_FANINFO2, 0, &result);
 			if (status)
 				return status;
 			copy_result = copy_to_user((int32_t *) arg, &result, sizeof(result));
 			break;
 		case R_CL_FANINFO3:
-			status = clevo_evaluate_method(CLEVO_CMD_GET_FANINFO3, 0, &result);
+			/* Aura Gen5 presents its paired fans as one logical fan. */
+			if (dmi_match(DMI_BOARD_NAME, "V7xxTUx")) {
+				result = 0;
+				status = 0;
+			} else
+				status = clevo_evaluate_method(CLEVO_CMD_GET_FANINFO3, 0, &result);
 			if (status)
 				return status;
 			copy_result = copy_to_user((int32_t *) arg, &result, sizeof(result));
@@ -439,6 +449,22 @@ static long clevo_ioctl_interface(struct file *file, unsigned int cmd, unsigned 
 
 			/* Preserve all three requested duty bytes; the high byte is unused. */
 			argument &= 0x00ffffff;
+			if (dmi_match(DMI_BOARD_NAME, "V7xxTUx")) {
+				/* Upstream Aura Gen5 one-fan mode, including its minimum duty. */
+				u32 paired = 0;
+				int i;
+
+				for (i = 0; i < 3; ++i) {
+					u32 duty = (argument >> (8 * i)) & 0xff;
+
+					if (duty < 25 * 255 / 2 / 100)
+						duty = 0;
+					else if (duty < 25 * 255 / 100)
+						duty = 25 * 255 / 100;
+					paired |= duty << (8 * i);
+				}
+				argument = paired | ((paired & 0xff) << 24);
+			}
 
 			status = clevo_evaluate_method(CLEVO_CMD_SET_FANSPEED_VALUE, argument, &result);
 			if (status)

@@ -68,6 +68,9 @@ class ClevoIoctlRuntime(unittest.TestCase):
                 result = subprocess.run([str(binary), case], text=True, capture_output=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_aura_gen5_paired_fans_and_error_contract(self):
+        self.check_case("aura_fans")
+
     def test_all_six_reads_preserve_full_u32_and_command_routing(self):
         self.check_case("read_success")
 

@@ -95,7 +95,20 @@ static int provider_write(u16 address, u8 data)
     pthread_mutex_unlock(&harness);
     return status;
 }
-static struct uniwill_interface_t transport = {.read_ec_ram = provider_read, .write_ec_ram = provider_write};
+static bool selected_direct;
+static int selected_calls;
+static int provider_read_sel(u16 address, u8 *data, bool direct)
+{
+    selected_direct = direct; ++selected_calls;
+    return provider_read(address, data);
+}
+static int provider_write_sel(u16 address, u8 data, bool direct)
+{
+    selected_direct = direct; ++selected_calls;
+    return provider_write(address, data);
+}
+static struct uniwill_interface_t transport = {.read_ec_ram = provider_read, .write_ec_ram = provider_write,
+    .read_ec_ram_sel = provider_read_sel, .write_ec_ram_sel = provider_write_sel};
 static u8 uw_table_duty[2];
 /* @DRIVER_FUNCTIONS@ */
 static void reset(void)
@@ -153,7 +166,22 @@ static const int errors[] = {-EIO, -ENODEV, -ETIMEDOUT, -EINVAL, -ENOMEM, 7};
 int main(int argc, char **argv)
 {
     assert(argc == 2); const char *test = argv[1]; reset();
-    if (!strcmp(test, "invalidate_table")) {
+    if (!strcmp(test, "selected_transport")) {
+        u8 mode = 0;
+        ec[0x0751] = 0x40;
+        uw_table_duty[0] = uw_table_duty[1] = 50;
+        assert(uniwill_read_ec_ram_sel(0x0751, &mode, true) == 0 && mode == 0x40);
+        assert(selected_direct && selected_calls == 1 && !uw_table_duty[0] && !uw_table_duty[1]);
+        uw_table_duty[0] = uw_table_duty[1] = 50;
+        assert(uniwill_write_ec_ram_sel(0x0f50, 55, false) == 0 && ec[0x0f50] == 55);
+        assert(!selected_direct && selected_calls == 2 && uw_table_duty[0] == 50 && !uw_table_duty[1]);
+        write_error = -ETIMEDOUT;
+        assert(uniwill_write_ec_ram_sel(0x1804, 10, true) == -ETIMEDOUT && !uw_table_duty[0]);
+        transport.read_ec_ram_sel = NULL; transport.write_ec_ram_sel = NULL;
+        assert(uniwill_read_ec_ram_sel(0x0751, &mode, true) == -EIO);
+        assert(uniwill_write_ec_ram_sel(0x1804, 10, true) == -EIO);
+        assert(selected_calls == 3 && lock_calls == unlock_calls);
+    } else if (!strcmp(test, "invalidate_table")) {
         uw_table_duty[0] = uw_table_duty[1] = 50;
         assert(uniwill_write_ec_ram(0x1804, 50) == 0 && uw_table_duty[0] == 50);
         assert(uniwill_write_ec_ram(0x0f20, 60) == 0);

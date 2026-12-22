@@ -49,7 +49,7 @@ class UniwillFanRuntime(unittest.TestCase):
                  "uw_legacy_fan_override_begin_locked", "uw_legacy_fan_override_finish_locked",
                  "uw_set_mode", "uw_update_mode", "uw_write_tdp",
                  "set_full_fan_mode_locked", "set_full_fan_mode", "uw_init_fan_locked", "uw_init_fan",
-                 "uw_restart_direct_fan_control_locked", "restart_direct_fan_control_work_handler", "direct_fan_control",
+                 "uw_direct_fan_short_timer", "uw_reset_direct_fan_counters_locked", "uw_restart_direct_fan_control_locked", "restart_direct_fan_control_work_handler", "direct_fan_control",
                  "uw_set_fan_locked", "uw_set_fan", "uw_set_fan_auto_locked", "uw_set_fan_auto",
                  "uw_fan_control_start",
                  "uw_restore_fan_state_locked", "uniwill_keyboard_suspend",
@@ -74,6 +74,9 @@ class UniwillFanRuntime(unittest.TestCase):
         result = subprocess.run([str(self.binary), case], text=True, capture_output=True, timeout=10,
                                 preexec_fn=disable_core_dumps)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_tuxedo_fast_timing_counter_reset_and_mechrevo_isolation(self):
+        self.check_case("tuxedo_timing")
 
     def test_legacy_successful_pair_recovery_updates_both_pending_pm_targets(self):
         self.check_case("legacy_sync_pending_pair")

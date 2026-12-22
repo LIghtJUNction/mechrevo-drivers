@@ -14,13 +14,15 @@ typedef uint32_t u32;
 struct file { int unused; };
 #define __user
 #define DMI_PRODUCT_SKU 1
+#define DMI_BOARD_NAME 2
+static const char *board = "mock-board";
 /* @DRIVER_CONSTANTS@ */
 
 static const char *product_sku = "mock-clevo";
 static int dmi_match(int field, const char *value)
 {
-	assert(field == DMI_PRODUCT_SKU);
-	return strcmp(product_sku, value) == 0;
+	assert(field == DMI_PRODUCT_SKU || field == DMI_BOARD_NAME);
+	return strcmp(field == DMI_BOARD_NAME ? board : product_sku, value) == 0;
 }
 
 static int interface_status, interface_calls;
@@ -128,6 +130,7 @@ static const u32 payloads[] = { 0, 1, 0x9abcde01, 0x80000000, 0xffffffff };
 static void reset(void)
 {
 	product_sku = "mock-clevo";
+	board = "mock-board";
 	interface_status = interface_calls = 0;
 	input_fault = output_fault = 0;
 	input_copies = output_copies = 0;
@@ -291,6 +294,24 @@ static void fan_mapping(void)
 			assert(arguments[0] == expected && sleeps == 1 && sleep_duration == 100);
 			assert(input_size == sizeof(u32) && output_copies == 0 && uniwill_calls == 0);
 		}
+}
+
+static void aura_fans(void)
+{
+    u32 value = 0xdeadbeef;
+    reset();
+    board = "V7xxTUx";
+    assert(ioctl_value(R_CL_FANINFO2, &value) == 0 && value == 0 && method_calls == 0);
+    assert(ioctl_value(R_CL_FANINFO3, &value) == 0 && value == 0 && method_calls == 0);
+    reset();
+    board = "V7xxTUx";
+    value = 0xab7f1e20;
+    assert(ioctl_value(W_CL_FANSPEED, &value) == 0);
+    assert(arguments[0] == 0x3f7f003f && sleeps == 1);
+    reset();
+    board = "V7xxTUx";
+    statuses[0] = -EIO;
+    assert(ioctl_value(W_CL_FANSPEED, &value) == -EIO && sleeps == 0);
 }
 
 static void fan_delay(void)
@@ -507,6 +528,7 @@ int main(int argc, char **argv)
 	CASE(write_errors)
 	CASE(positive_status)
 	CASE(fan_mapping)
+	CASE(aura_fans)
 	CASE(fan_delay)
 	CASE(write_payloads)
 	CASE(performance_profile)

@@ -33,7 +33,8 @@ class UniwillECTransaction(unittest.TestCase):
         pieces = [lock] + [function(source, name) for name in (
             'uniwill_read_ec_ram_unlocked', 'uniwill_read_ec_ram',
             'uniwill_write_ec_ram_unlocked', 'uniwill_write_ec_ram',
-            'uniwill_update_ec_ram', 'uniwill_read_ec_ram_with_retry')]
+            'uniwill_update_ec_ram', 'uniwill_read_ec_ram_with_retry',
+            'uniwill_read_ec_ram_sel', 'uniwill_write_ec_ram_sel')]
         fixture = (ROOT / 'tests/fixtures/uniwill_ec_transaction.c').read_text()
         fixture = fixture.replace('/* @INTERFACE_TYPES@ */', '\n'.join(typedefs + [structure]))
         fixture = fixture.replace('/* @DRIVER_FUNCTIONS@ */', '\n\n'.join(pieces))
@@ -52,6 +53,9 @@ class UniwillECTransaction(unittest.TestCase):
         result = subprocess.run([str(self.binary), case], capture_output=True, text=True,
                                 timeout=30, preexec_fn=no_core)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_selected_transport_lock_routing_and_cache_invalidation(self):
+        self.check_case("selected_transport")
 
     def test_raw_writes_mode_changes_and_transport_errors_invalidate_table(self):
         self.check_case('invalidate_table')
