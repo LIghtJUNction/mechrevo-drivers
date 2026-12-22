@@ -2650,7 +2650,9 @@ failed:
 
 reschedule:
 	if (!uniwill_fan_work_paused && !uniwill_fan_removed && uniwill_pm_ready && !uniwill_pm_suspended)
-		schedule_delayed_work(&direct_fan_control_restart_delayed_work, msecs_to_jiffies(uw_direct_fan_short_timer() ? 20 * 1000 : 50 * 60 * 1000));
+		schedule_delayed_work(&direct_fan_control_restart_delayed_work,
+				      msecs_to_jiffies(uw_direct_fan_short_timer() ?
+						       20 * 1000 : 50 * 60 * 1000));
 unlock:
 	mutex_unlock(&uniwill_fan_state_lock);
 }
@@ -2687,7 +2689,8 @@ static int direct_fan_control(u32 fan_index, u8 fan_speed, bool prevent_rampup)
 		/* Only periodic maintenance remains asynchronous. The initial or
 		 * recovery command reports every required transport error itself. */
 		schedule_delayed_work(&direct_fan_control_restart_delayed_work,
-				      msecs_to_jiffies(uw_direct_fan_short_timer() ? 20 * 1000 : 50 * 60 * 1000));
+				      msecs_to_jiffies(uw_direct_fan_short_timer() ?
+						       20 * 1000 : 50 * 60 * 1000));
 	} else {
 		status = uniwill_write_ec_ram(addr_for_fan, fan_speed & 0xff);
 		if (status)
