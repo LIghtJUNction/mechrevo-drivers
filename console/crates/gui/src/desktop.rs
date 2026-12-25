@@ -2131,6 +2131,7 @@ fn oem_choice_label(choice: &str) -> &str {
         "mechrevo_gaming" => "游戏平衡",
         "mechrevo_turbo" => "狂暴性能",
         "mechrevo_fan_boost" => "全速强冷",
+        "mechrevo_auto" => "自动负载",
         "high_capacity" => "高容量",
         "balanced" => "均衡",
         "stationary" => "长期接电",

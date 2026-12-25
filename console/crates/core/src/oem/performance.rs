@@ -15,7 +15,17 @@ const PROFILES: &[(&str, &str)] = &[
     ("mechrevo_turbo", "turbo"),
     ("mechrevo_fan_boost", "boost"),
 ];
-const SCOPE: &str = "已保存的 tccd 性能档位；应用由 mechrevo-control 完成并核对 EC 模式字节，再回读活动配置。不是固定功耗、持续频率、实际灯光或风扇转速保证。";
+const AUTO_ID: &str = "mechrevo_auto";
+const AUTO_STATE_PATH: &str = "/var/lib/mechrevo-control/auto_mode.json";
+const SCOPE: &str = "已保存的 tccd 性能档位及自动负载模式；应用由 mechrevo-control 完成并核对 EC 模式字节，再回读活动配置。不是固定功耗、持续频率、实际灯光或风扇转速保证。";
+
+fn read_auto_enabled(path: &Path) -> bool {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .and_then(|v| v["enabled"].as_bool())
+        .unwrap_or(false)
+}
 
 fn invalid(message: impl Into<String>) -> ControlError {
     ControlError::new("performance_profiles_unavailable", message)
@@ -88,13 +98,14 @@ struct State {
     profiles: Vec<Value>,
     active: Value,
     identity: String,
+    auto_enabled: bool,
 }
 impl State {
     fn control(&self) -> Result<OemControl, ControlError> {
         let active = self.active["id"]
             .as_str()
             .ok_or_else(|| invalid("Active profile has no ID"))?;
-        let choices: Vec<String> = PROFILES
+        let mut choices: Vec<String> = PROFILES
             .iter()
             .filter(|(id, _)| self.profiles.iter().any(|p| p["id"] == *id))
             .map(|(id, _)| (*id).into())
@@ -104,11 +115,13 @@ impl State {
                 return Err(invalid("Duplicate configured performance profile ID"));
             }
         }
-        if !choices.iter().any(|id| id == active) {
+        if !choices.iter().any(|id| id == active) && !self.auto_enabled {
             return Err(invalid(
-                "当前为自定义或未识别档位；请先用 mechrevo-control 选择已验证的五档之一，再刷新。",
+                "当前为自定义或未识别档位；请先用 mechrevo-control 选择已验证的档位之一，再刷新。",
             ));
         }
+        choices.push(AUTO_ID.into());
+        let current_id = if self.auto_enabled { AUTO_ID } else { active };
         // Exact configuration, not a lossy hash: stale previews detect edits,
         // active temporary profiles, daemon restarts and controller replacement.
         let configured: Vec<_> = self
@@ -116,7 +129,13 @@ impl State {
             .iter()
             .filter(|p| choices.iter().any(|id| p["id"] == *id))
             .collect();
-        let binding = serde_json::json!({"identity":self.identity, "profiles":configured, "active":self.active}).to_string();
+        let binding = serde_json::json!({
+            "identity": self.identity,
+            "profiles": configured,
+            "active": self.active,
+            "auto_enabled": self.auto_enabled
+        })
+        .to_string();
         if binding.len() > 20 * 1024 {
             return Err(invalid(
                 "Saved profile configuration exceeds the preview size limit",
@@ -126,7 +145,7 @@ impl State {
             id: ID.into(),
             kind: OemControlKind::PerformanceProfile,
             label: "性能与散热档位".into(),
-            current: Some(OemValue::Choice(active.into())),
+            current: Some(OemValue::Choice(current_id.into())),
             domain: OemDomain::Choices(choices),
             status: CapabilityStatus::Available,
             writable: false,
@@ -180,6 +199,7 @@ impl ProfileIo for Installed {
         Ok(State {
             profiles,
             active,
+            auto_enabled: read_auto_enabled(Path::new(AUTO_STATE_PATH)),
             identity: format!(
                 "{owner}|{}:{}:{}:{}:{}",
                 metadata.dev(),
@@ -191,7 +211,7 @@ impl ProfileIo for Installed {
         })
     }
     fn select(&mut self, key: &str) -> Result<(), ControlError> {
-        if !PROFILES.iter().any(|(_, candidate)| *candidate == key) {
+        if key != "auto" && !PROFILES.iter().any(|(_, candidate)| *candidate == key) {
             return Err(invalid("Profile is outside the fixed command whitelist"));
         }
         crate::privilege::validate_program(Path::new(PROGRAM))?;
@@ -256,22 +276,33 @@ fn apply_with(io: &mut impl ProfileIo, plan: &OemPlan) -> Result<OemApplyResult,
     let OemValue::Choice(target) = &plan.target else {
         return Err(rejected(unavailable()));
     };
-    let key = PROFILES
-        .iter()
-        .find(|(id, _)| *id == target)
-        .map(|(_, key)| *key)
-        .ok_or_else(|| rejected(unavailable()))?;
+    let key = if target == AUTO_ID {
+        "auto"
+    } else {
+        PROFILES
+            .iter()
+            .find(|(id, _)| *id == target)
+            .map(|(_, key)| *key)
+            .ok_or_else(|| rejected(unavailable()))?
+    };
     let attempt = io.select(key).and_then(|()| {
         let after = io.read()?;
-        let expected = before
-            .profiles
-            .iter()
-            .find(|p| p["id"] == *target)
-            .ok_or_else(unavailable)?;
-        if after.identity != before.identity
-            || after.profiles != before.profiles
-            || after.active != *expected
-        {
+        let matches = if target == AUTO_ID {
+            after.identity == before.identity
+                && after.profiles == before.profiles
+                && after.auto_enabled
+        } else {
+            let expected = before
+                .profiles
+                .iter()
+                .find(|p| p["id"] == *target)
+                .ok_or_else(unavailable)?;
+            after.identity == before.identity
+                && after.profiles == before.profiles
+                && !after.auto_enabled
+                && after.active == *expected
+        };
+        if !matches {
             return Err(ControlError::new(
                 "performance_readback_mismatch",
                 "应用后活动配置或后台身份发生变化；请刷新核对，不要重放旧请求。",
@@ -335,6 +366,7 @@ mod tests {
                 active: profiles[0].clone(),
                 profiles,
                 identity: "fixture-daemon-and-program".into(),
+                auto_enabled: false,
             },
             writes: vec![],
             outcome: Outcome::Applied,
@@ -353,14 +385,19 @@ mod tests {
                 return Err(invalid("fixture partial failure"));
             }
             if !matches!(self.outcome, Outcome::WrongReadback) {
-                let id = PROFILES.iter().find(|(_, k)| *k == key).unwrap().0;
-                self.state.active = self
-                    .state
-                    .profiles
-                    .iter()
-                    .find(|p| p["id"] == id)
-                    .unwrap()
-                    .clone();
+                if key == "auto" {
+                    self.state.auto_enabled = true;
+                } else {
+                    self.state.auto_enabled = false;
+                    let id = PROFILES.iter().find(|(_, k)| *k == key).unwrap().0;
+                    self.state.active = self
+                        .state
+                        .profiles
+                        .iter()
+                        .find(|p| p["id"] == id)
+                        .unwrap()
+                        .clone();
+                }
             }
             match self.outcome {
                 Outcome::DaemonRestarted => self.state.identity.push_str("-restarted"),
@@ -382,6 +419,21 @@ mod tests {
             assert_eq!(io.writes, [*key]);
         }
     }
+
+    #[test]
+    fn auto_mode_previews_applies_and_clears_on_fixed_profile() {
+        let mut io = fake();
+        let auto_plan = io.state.plan(OemValue::Choice(AUTO_ID.into())).unwrap();
+        assert!(io.writes.is_empty());
+        assert_eq!(apply_with(&mut io, &auto_plan).unwrap().confirmed, auto_plan.target);
+        assert_eq!(io.writes, ["auto"]);
+        assert!(io.state.auto_enabled);
+        let turbo_plan = io.state.plan(OemValue::Choice("mechrevo_turbo".into())).unwrap();
+        assert_eq!(apply_with(&mut io, &turbo_plan).unwrap().confirmed, turbo_plan.target);
+        assert!(!io.state.auto_enabled);
+        assert_eq!(io.writes, ["auto", "turbo"]);
+    }
+
     #[test]
     fn unavailable_duplicate_and_unknown_profiles_are_rejected() {
         let mut io = fake();
