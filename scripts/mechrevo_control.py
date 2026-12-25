@@ -889,22 +889,196 @@ def sync_mode_led_from_profile(profile_id: str | None = None) -> str:
     return profile_id
 
 
-def set_mode(mode_name: str, notify: bool = False) -> None:
-    """Select a saved profile; do not claim fixed wattage or achieved fan RPM."""
-    if sync_oem_profiles() is True:
-        reload_tccd_profiles()
-    mapping = {
-        "office": ("mechrevo_office", "办公节能模式 (Office)", "已应用保存的办公配置；实际功耗由独立温控决定"),
-        "gaming": ("mechrevo_gaming", "游戏平衡模式 (Gaming)", "已应用保存的游戏配置；实际功耗由独立温控决定"),
-        "gaming-quiet": ("mechrevo_gaming_quiet", "游戏低噪模式 (Gaming Quiet)", "已应用保存的低噪配置；实际风扇转速需回读"),
-        "turbo": ("mechrevo_turbo", "极速狂暴模式 (Turbo)", "已应用保存的性能配置；不承诺固定瓦数或持续频率"),
-        "boost": ("mechrevo_fan_boost", "一键全速强冷 (Fan Boost)", "已应用保存的强冷配置；风扇请求不等于实际转速"),
-    }
-    mode_key = mode_name.lower().strip()
-    if mode_key not in mapping:
-        raise ValueError(f"Unknown mode '{mode_name}'. Valid options: {', '.join(mapping.keys())}")
 
-    target_id, title_name, desc_info = mapping[mode_key]
+AUTO_MODE_STATE_FILE = "auto_mode.json"
+AC_ONLINE_PATH = Path("/sys/class/power_supply/AC0/online")
+DGPU_RUNTIME_STATUS_PATH = Path("/sys/bus/pci/devices/0000:01:00.0/power/runtime_status")
+
+
+def is_auto_mode_enabled() -> bool:
+    state_file = get_state_file(AUTO_MODE_STATE_FILE)
+    if not state_file.exists():
+        return False
+    try:
+        data = json.loads(state_file.read_text(encoding="utf-8"))
+        return isinstance(data, dict) and data.get("enabled") is True
+    except (OSError, ValueError):
+        return False
+
+
+def set_auto_mode_enabled(enabled: bool) -> None:
+    if not enabled and not is_auto_mode_enabled():
+        return
+    import tempfile
+    state_file = get_state_file(AUTO_MODE_STATE_FILE)
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps({"enabled": bool(enabled)}, indent=2) + "\n"
+    fd, tmp_name = tempfile.mkstemp(prefix=".auto-mode-", dir=str(state_file.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as tmp:
+            tmp.write(payload)
+        os.chmod(tmp_name, 0o644)
+        os.replace(tmp_name, state_file)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _read_cpu_times() -> tuple[int, int]:
+    with open("/proc/stat", "r", encoding="utf-8") as f:
+        parts = f.readline().split()
+    vals = [int(x) for x in parts[1:]]
+    idle = vals[3] + (vals[4] if len(vals) > 4 else 0)
+    return idle, sum(vals)
+
+
+def _is_ac_online() -> bool:
+    try:
+        return AC_ONLINE_PATH.read_text(encoding="utf-8").strip() == "1"
+    except OSError:
+        return True
+
+
+def _read_dgpu_util() -> int:
+    """Query NVIDIA GPU utilization only if the dGPU is already active."""
+    try:
+        if DGPU_RUNTIME_STATUS_PATH.read_text(encoding="utf-8").strip() != "active":
+            return 0
+        out = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=2.0,
+        ).strip()
+        return int(out.splitlines()[0].strip()) if out else 0
+    except Exception:
+        return 0
+
+
+class AutoModeController:
+    """User-space load-aware profile switcher driven by tccd D-Bus."""
+
+    def __init__(self, poll_interval: float = 2.0):
+        self.poll_interval = poll_interval
+        self._next_tick_at = 0.0
+        self._tick_count = 0
+        self._prev_cpu: tuple[int, int] | None = None
+        self._gpu_util = 0
+        self._high_cnt = 0
+        self._med_cnt = 0
+        self._low_cnt = 0
+        self._bat_high_cnt = 0
+        self._bat_low_cnt = 0
+
+    def reset_counters(self) -> None:
+        self._high_cnt = 0
+        self._med_cnt = 0
+        self._low_cnt = 0
+        self._bat_high_cnt = 0
+        self._bat_low_cnt = 0
+
+    def choose_target(
+        self,
+        current_id: str | None,
+        ac_online: bool,
+        cpu_pct: float,
+        gpu_util: int,
+    ) -> str | None:
+        if ac_online:
+            self._bat_high_cnt = 0
+            self._bat_low_cnt = 0
+            if cpu_pct >= 65.0 or gpu_util >= 70:
+                self._high_cnt += 1
+            else:
+                self._high_cnt = 0
+            if cpu_pct >= 30.0 or gpu_util >= 20:
+                self._med_cnt += 1
+            else:
+                self._med_cnt = 0
+            if cpu_pct < 20.0 and gpu_util < 10:
+                self._low_cnt += 1
+            else:
+                self._low_cnt = 0
+
+            if self._high_cnt >= 3:
+                return "mechrevo_turbo"
+            if self._med_cnt >= 2 and current_id in (None, "mechrevo_battery", "mechrevo_office"):
+                return "mechrevo_gaming"
+            if current_id == "mechrevo_turbo" and cpu_pct < 45.0 and gpu_util < 50:
+                if self._low_cnt >= 4:
+                    return "mechrevo_office"
+                if self._med_cnt == 0:
+                    return "mechrevo_gaming"
+            if current_id in ("mechrevo_gaming", "mechrevo_turbo", None) and self._low_cnt >= 8:
+                return "mechrevo_office"
+            if current_id == "mechrevo_battery":
+                return "mechrevo_office"
+            return current_id
+
+        self._high_cnt = 0
+        self._med_cnt = 0
+        self._low_cnt = 0
+        if cpu_pct >= 55.0:
+            self._bat_high_cnt += 1
+            self._bat_low_cnt = 0
+        elif cpu_pct < 25.0:
+            self._bat_low_cnt += 1
+            self._bat_high_cnt = 0
+        else:
+            self._bat_high_cnt = 0
+            self._bat_low_cnt = 0
+
+        if self._bat_high_cnt >= 3:
+            return "mechrevo_office"
+        if self._bat_low_cnt >= 8 or current_id in (None, "mechrevo_gaming", "mechrevo_turbo"):
+            return "mechrevo_battery"
+        return current_id
+
+    def tick(self, current_id: str | None = None, now: float | None = None) -> str | None:
+        if now is None:
+            now = time.monotonic()
+        if now < self._next_tick_at:
+            return None
+        self._next_tick_at = now + self.poll_interval
+        if not is_auto_mode_enabled():
+            self.reset_counters()
+            self._prev_cpu = None
+            return None
+        self._tick_count += 1
+        idle, total = _read_cpu_times()
+        if self._prev_cpu is None:
+            self._prev_cpu = (idle, total)
+            return None
+        prev_idle, prev_total = self._prev_cpu
+        self._prev_cpu = (idle, total)
+        d_total = total - prev_total
+        d_idle = idle - prev_idle
+        cpu_pct = 0.0 if d_total <= 0 else (1.0 - d_idle / d_total) * 100.0
+        ac = _is_ac_online()
+        if ac and self._tick_count % 3 == 0:
+            self._gpu_util = _read_dgpu_util()
+        elif not ac:
+            self._gpu_util = 0
+        if current_id is None:
+            _, current_id = get_current_mode_info()
+        target_id = self.choose_target(current_id, ac, cpu_pct, self._gpu_util)
+        if target_id and target_id != current_id:
+            _apply_profile_id(target_id)
+            self._low_cnt = 0
+            self._bat_low_cnt = 0
+            print(
+                f"[*] 自动调档: {current_id} -> {target_id} "
+                f"(ac={int(ac)}, cpu={cpu_pct:.1f}%, gpu={self._gpu_util}%)",
+                flush=True,
+            )
+            return target_id
+        return None
+
+
+def _apply_profile_id(target_id: str) -> None:
     response = call_tccd_dbus("SetTempProfileById", "s", target_id)
     try:
         accepted = json.loads(response)
@@ -924,6 +1098,42 @@ def set_mode(mode_name: str, notify: bool = False) -> None:
             raise RuntimeError(f"Timed out waiting for active profile {target_id}; observed {active_id}")
         time.sleep(min(0.1, remaining))
     sync_mode_led_from_profile(target_id)
+
+
+def set_mode(mode_name: str, notify: bool = False) -> None:
+    """Select a saved profile; do not claim fixed wattage or achieved fan RPM."""
+    if sync_oem_profiles() is True:
+        reload_tccd_profiles()
+    mapping = {
+        "office": ("mechrevo_office", "办公节能模式 (Office)", "已应用保存的办公配置；实际功耗由独立温控决定"),
+        "gaming": ("mechrevo_gaming", "游戏平衡模式 (Gaming)", "已应用保存的游戏配置；实际功耗由独立温控决定"),
+        "gaming-quiet": ("mechrevo_gaming_quiet", "游戏低噪模式 (Gaming Quiet)", "已应用保存的低噪配置；实际风扇转速需回读"),
+        "turbo": ("mechrevo_turbo", "极速狂暴模式 (Turbo)", "已应用保存的性能配置；不承诺固定瓦数或持续频率"),
+        "boost": ("mechrevo_fan_boost", "一键全速强冷 (Fan Boost)", "已应用保存的强冷配置；风扇请求不等于实际转速"),
+    }
+    mode_key = mode_name.lower().strip()
+    if mode_key == "auto":
+        target_id = "mechrevo_office" if _is_ac_online() else "mechrevo_battery"
+        _apply_profile_id(target_id)
+        set_auto_mode_enabled(True)
+        title_name = "自动负载模式 (Auto)"
+        desc_info = "闲时自动省电，负载上升时自动切至游戏/狂暴档位"
+        if notify:
+            send_notification(
+                "机械革命控制台",
+                f"运行模式已切换为：{title_name}\n{desc_info}",
+                osd_message="运行模式: 自动负载模式",
+                osd_icon="speedometer",
+            )
+        print(f"[✓] 成功切换至机械革命运行模式: {title_name} (初始档位: {target_id})")
+        return
+
+    if mode_key not in mapping:
+        raise ValueError(f"Unknown mode '{mode_name}'. Valid options: {', '.join(mapping.keys())}, auto")
+
+    target_id, title_name, desc_info = mapping[mode_key]
+    _apply_profile_id(target_id)
+    set_auto_mode_enabled(False)
     if notify:
         short_title = title_name.split(" (", 1)[0]
         send_notification(
@@ -1196,6 +1406,7 @@ def run_daemon(ec_only: bool = False, keyboard_schedule=None, *, handle_touchpad
     last_tp_trigger = 0.0
     last_kbl_trigger = 0.0
     keyboard_schedule = keyboard_schedule or KeyboardSchedule()
+    auto_controller = AutoModeController() if not ec_only else None
     profile_poll_at = time.monotonic()
     poll_timeout = 0.25
 
@@ -1209,7 +1420,16 @@ def run_daemon(ec_only: bool = False, keyboard_schedule=None, *, handle_touchpad
             ready, _, _ = select.select([f], [], [], poll_timeout)
             if not ready:
                 keyboard_schedule.tick()
-                if ec_only or time.monotonic() < profile_poll_at:
+                if ec_only:
+                    continue
+                if auto_controller is not None:
+                    try:
+                        switched = auto_controller.tick(current_id=last_profile_id)
+                        if switched:
+                            last_profile_id = switched
+                    except (RuntimeError, OSError, ValueError) as exc:
+                        print(f"[!] 自动调档失败，稍后重试: {exc}", file=sys.stderr)
+                if time.monotonic() < profile_poll_at:
                     continue
                 profile_poll_at = time.monotonic() + 3.0
                 try:
@@ -1785,8 +2005,8 @@ def main() -> int:
     subparsers = parser.add_subparsers(dest="command", help="子命令")
 
     # mode
-    p_mode = subparsers.add_parser("mode", help="切换或查看运行模式 (gaming, gaming-quiet, turbo, office, boost, cycle)")
-    p_mode.add_argument("target", nargs="?", choices=["office", "gaming", "gaming-quiet", "turbo", "boost", "cycle"], help="目标模式")
+    p_mode = subparsers.add_parser("mode", help="切换或查看运行模式 (gaming, gaming-quiet, turbo, office, boost, auto, cycle)")
+    p_mode.add_argument("target", nargs="?", choices=["office", "gaming", "gaming-quiet", "turbo", "boost", "auto", "cycle"], help="目标模式")
     p_mode.add_argument("--notify", action="store_true", help="发送桌面通知")
 
     # color
@@ -1859,7 +2079,8 @@ def main() -> int:
             elif args.target:
                 set_mode(args.target, notify=args.notify)
             else:
-                print(f"当前运行模式: {get_current_mode()}")
+                suffix = " [自动调档: 已开启]" if is_auto_mode_enabled() else ""
+                print(f"当前运行模式: {get_current_mode()}{suffix}")
         elif args.command == "color":
             if args.target:
                 set_screen_color_mode(args.target, notify=True)
