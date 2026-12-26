@@ -9,7 +9,7 @@ fn mode_description(id: &str) -> &'static str {
         "mechrevo_gaming" => "动态睿频 · 日常游戏",
         "mechrevo_turbo" => "性能优先 · 本机已保存的参数",
         "mechrevo_fan_boost" => "全速风扇请求 · 快速散热",
-        "mechrevo_auto" => "闲时省电 · 负载自动升档",
+        "mechrevo_auto" => "平滑护扇 · 负载与温度逐级调档",
         _ => "本机已保存的参数",
     }
 }

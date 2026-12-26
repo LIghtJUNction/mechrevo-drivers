@@ -893,6 +893,18 @@ def sync_mode_led_from_profile(profile_id: str | None = None) -> str:
 AUTO_MODE_STATE_FILE = "auto_mode.json"
 AC_ONLINE_PATH = Path("/sys/class/power_supply/AC0/online")
 DGPU_RUNTIME_STATUS_PATH = Path("/sys/bus/pci/devices/0000:01:00.0/power/runtime_status")
+HWMON_ROOT = Path("/sys/class/hwmon")
+THERMAL_ZONE_ROOT = Path("/sys/class/thermal")
+
+_PROFILE_ORDER = {
+    "mechrevo_battery": 0,
+    "mechrevo_office": 1,
+    "mechrevo_gaming_quiet": 2,
+    "mechrevo_gaming": 3,
+    "__default_custom_profile__": 3,
+    "mechrevo_turbo": 4,
+    "mechrevo_fan_boost": 5,
+}
 
 
 def is_auto_mode_enabled() -> bool:
@@ -958,27 +970,185 @@ def _read_dgpu_util() -> int:
         return 0
 
 
-class AutoModeController:
-    """User-space load-aware profile switcher driven by tccd D-Bus."""
+def _read_thermal_celsius() -> float | None:
+    """Read the highest valid CPU/GPU thermal sensor in Celsius without waking dGPU."""
+    readings: list[float] = []
+    try:
+        if HWMON_ROOT.is_dir():
+            for dev in sorted(HWMON_ROOT.iterdir()):
+                name_path = dev / "name"
+                try:
+                    if name_path.read_text(encoding="utf-8").strip() != "mechrevo_ec":
+                        continue
+                except OSError:
+                    continue
+                for filename in ("temp1_input", "temp2_input"):
+                    try:
+                        millic = int((dev / filename).read_text(encoding="utf-8").strip())
+                        temp_c = millic / 1000.0
+                        if 0.0 < temp_c < 125.0:
+                            readings.append(temp_c)
+                    except (OSError, ValueError):
+                        continue
+                if readings:
+                    return max(readings)
+    except OSError:
+        pass
 
-    def __init__(self, poll_interval: float = 2.0):
+    try:
+        if THERMAL_ZONE_ROOT.is_dir():
+            for zone in sorted(THERMAL_ZONE_ROOT.iterdir()):
+                try:
+                    ztype = (zone / "type").read_text(encoding="utf-8").strip()
+                    if ztype != "x86_pkg_temp":
+                        continue
+                    millic = int((zone / "temp").read_text(encoding="utf-8").strip())
+                    temp_c = millic / 1000.0
+                    if 0.0 < temp_c < 125.0:
+                        return temp_c
+                except (OSError, ValueError):
+                    continue
+    except OSError:
+        pass
+    return None
+
+
+def _read_available_profile_ids() -> set[str]:
+    """Query tccd for configured profile IDs; return empty set on error."""
+    try:
+        raw = call_tccd_dbus("GetProfilesJSON")
+        envelope = json.loads(raw)
+        if envelope.get("type") != "s" or not envelope.get("data"):
+            return set()
+        profiles = json.loads(envelope["data"][0])
+        if not isinstance(profiles, list):
+            return set()
+        return {
+            p["id"] for p in profiles
+            if isinstance(p, dict) and isinstance(p.get("id"), str)
+        }
+    except Exception:
+        return set()
+
+
+def _asymmetric_ema(
+    prev: float | None,
+    sample: float,
+    alpha_up: float,
+    alpha_down: float,
+) -> float:
+    if prev is None:
+        return sample
+    alpha = alpha_up if sample >= prev else alpha_down
+    return prev + alpha * (sample - prev)
+
+
+class AutoModeController:
+    """Fan-protective load- and thermal-aware profile switcher driven by tccd D-Bus.
+
+    Avoids abrupt fan ramp-ups and sudden spin-downs by combining:
+    - asymmetric EMA smoothing on CPU load, GPU load, and EC/package temperature
+    - single-step ladder transitions (no multi-tier jumps or drops)
+    - minimum dwell/cooldown timers between transitions
+    - thermal cool-down gating before stepping down so residual heat dissipates
+    - optional intermediate `mechrevo_gaming_quiet` buffer tier when configured
+    """
+
+    CPU_ALPHA_UP = 0.28
+    CPU_ALPHA_DOWN = 0.15
+    GPU_ALPHA_UP = 0.30
+    GPU_ALPHA_DOWN = 0.15
+    TEMP_ALPHA_UP = 0.35
+    TEMP_ALPHA_DOWN = 0.18
+
+    MIN_DWELL_BEFORE_DOWNGRADE = 45.0
+    MIN_DWELL_BETWEEN_UPGRADES = 24.0
+    MIN_DWELL_AFTER_DOWNGRADE = 20.0
+    BATTERY_STEP_DOWN_DWELL = 10.0
+
+    EMERGENCY_TEMP_C = 86.0
+    EMERGENCY_TICKS = 3
+
+    def __init__(self, poll_interval: float = 2.0, *, use_quiet_step: bool | None = None):
         self.poll_interval = poll_interval
+        self._use_quiet_step_override = use_quiet_step
+        self._detected_quiet_step: bool | None = use_quiet_step
         self._next_tick_at = 0.0
         self._tick_count = 0
         self._prev_cpu: tuple[int, int] | None = None
         self._gpu_util = 0
-        self._high_cnt = 0
-        self._med_cnt = 0
-        self._low_cnt = 0
-        self._bat_high_cnt = 0
-        self._bat_low_cnt = 0
+        self._cpu_ema: float | None = None
+        self._gpu_ema: float | None = None
+        self._temp_ema: float | None = None
+        self._up_cnt = 0
+        self._down_cnt = 0
+        self._emergency_cnt = 0
+        self._last_switch_at: float | None = None
+        self._last_switch_dir: int = 0
+        self._last_observed_id: str | None = None
 
     def reset_counters(self) -> None:
-        self._high_cnt = 0
-        self._med_cnt = 0
-        self._low_cnt = 0
-        self._bat_high_cnt = 0
-        self._bat_low_cnt = 0
+        self._up_cnt = 0
+        self._down_cnt = 0
+        self._emergency_cnt = 0
+
+    def reset_state(self) -> None:
+        self.reset_counters()
+        self._prev_cpu = None
+        self._gpu_util = 0
+        self._cpu_ema = None
+        self._gpu_ema = None
+        self._temp_ema = None
+        self._last_switch_at = None
+        self._last_switch_dir = 0
+        self._last_observed_id = None
+        self._detected_quiet_step = self._use_quiet_step_override
+
+    def _ac_ladder(self) -> tuple[str, ...]:
+        if self._detected_quiet_step:
+            return (
+                "mechrevo_office",
+                "mechrevo_gaming_quiet",
+                "mechrevo_gaming",
+                "mechrevo_turbo",
+            )
+        return ("mechrevo_office", "mechrevo_gaming", "mechrevo_turbo")
+
+    def _normalize_ac_profile(self, current_id: str | None, ladder: tuple[str, ...]) -> str | None:
+        if current_id == "__default_custom_profile__":
+            return "mechrevo_gaming"
+        if current_id == "mechrevo_gaming_quiet" and current_id not in ladder:
+            return "mechrevo_gaming"
+        if current_id in ladder:
+            return current_id
+        return None
+
+    def record_transition(self, from_id: str | None, to_id: str, now: float) -> None:
+        old_rank = _PROFILE_ORDER.get(from_id or "", 1)
+        new_rank = _PROFILE_ORDER.get(to_id, 1)
+        if new_rank > old_rank:
+            self._last_switch_dir = 1
+        elif new_rank < old_rank:
+            self._last_switch_dir = -1
+        else:
+            self._last_switch_dir = 0
+        self._last_switch_at = now
+        self._last_observed_id = to_id
+        self.reset_counters()
+
+    def _can_upgrade(self, elapsed: float) -> bool:
+        if self._last_switch_at is None:
+            return True
+        if self._last_switch_dir > 0:
+            return elapsed >= self.MIN_DWELL_BETWEEN_UPGRADES
+        if self._last_switch_dir < 0:
+            return elapsed >= self.MIN_DWELL_AFTER_DOWNGRADE
+        return True
+
+    def _can_downgrade(self, elapsed: float) -> bool:
+        if self._last_switch_at is None:
+            return True
+        return elapsed >= self.MIN_DWELL_BEFORE_DOWNGRADE
 
     def choose_target(
         self,
@@ -986,56 +1156,138 @@ class AutoModeController:
         ac_online: bool,
         cpu_pct: float,
         gpu_util: int,
+        temp_c: float | None = None,
+        now: float | None = None,
     ) -> str | None:
-        if ac_online:
-            self._bat_high_cnt = 0
-            self._bat_low_cnt = 0
-            if cpu_pct >= 65.0 or gpu_util >= 70:
-                self._high_cnt += 1
-            else:
-                self._high_cnt = 0
-            if cpu_pct >= 30.0 or gpu_util >= 20:
-                self._med_cnt += 1
-            else:
-                self._med_cnt = 0
-            if cpu_pct < 20.0 and gpu_util < 10:
-                self._low_cnt += 1
-            else:
-                self._low_cnt = 0
+        if now is None:
+            now = time.monotonic()
 
-            if self._high_cnt >= 3:
-                return "mechrevo_turbo"
-            if self._med_cnt >= 2 and current_id in (None, "mechrevo_battery", "mechrevo_office"):
-                return "mechrevo_gaming"
-            if current_id == "mechrevo_turbo" and cpu_pct < 45.0 and gpu_util < 50:
-                if self._low_cnt >= 4:
-                    return "mechrevo_office"
-                if self._med_cnt == 0:
-                    return "mechrevo_gaming"
-            if current_id in ("mechrevo_gaming", "mechrevo_turbo", None) and self._low_cnt >= 8:
+        cpu_sample = max(0.0, min(100.0, float(cpu_pct)))
+        gpu_sample = max(0.0, min(100.0, float(gpu_util)))
+        self._cpu_ema = _asymmetric_ema(
+            self._cpu_ema, cpu_sample, self.CPU_ALPHA_UP, self.CPU_ALPHA_DOWN
+        )
+        self._gpu_ema = _asymmetric_ema(
+            self._gpu_ema, gpu_sample, self.GPU_ALPHA_UP, self.GPU_ALPHA_DOWN
+        )
+        raw_temp: float | None = None
+        if temp_c is not None and 0.0 < float(temp_c) < 125.0:
+            raw_temp = float(temp_c)
+            self._temp_ema = _asymmetric_ema(
+                self._temp_ema, raw_temp, self.TEMP_ALPHA_UP, self.TEMP_ALPHA_DOWN
+            )
+
+        if self._last_observed_id is not None and current_id != self._last_observed_id:
+            self.reset_counters()
+        self._last_observed_id = current_id
+
+        if self._temp_ema is not None and self._temp_ema >= self.EMERGENCY_TEMP_C:
+            self._emergency_cnt += 1
+        else:
+            self._emergency_cnt = 0
+
+        if current_id == "mechrevo_fan_boost":
+            self.reset_counters()
+            return current_id
+
+        elapsed = float("inf") if self._last_switch_at is None else max(0.0, now - self._last_switch_at)
+
+        if ac_online:
+            ladder = self._ac_ladder()
+            normalized = self._normalize_ac_profile(current_id, ladder)
+            if normalized is None:
+                self.reset_counters()
                 return "mechrevo_office"
-            if current_id == "mechrevo_battery":
+
+            idx = ladder.index(normalized)
+
+            # Single-step upgrade check
+            if idx + 1 < len(ladder):
+                if normalized == "mechrevo_office":
+                    up_cpu, up_gpu, up_temp, up_ticks = 42.0, 28.0, 74.0, 5
+                elif normalized == "mechrevo_gaming_quiet":
+                    up_cpu, up_gpu, up_temp, up_ticks = 62.0, 60.0, 80.0, 6
+                else:  # mechrevo_gaming -> mechrevo_turbo
+                    up_cpu, up_gpu, up_temp, up_ticks = 80.0, 85.0, 86.0, 8
+
+                temp_hot = self._temp_ema is not None and self._temp_ema >= up_temp
+                if self._cpu_ema >= up_cpu or self._gpu_ema >= up_gpu or temp_hot:
+                    self._up_cnt += 1
+                else:
+                    self._up_cnt = 0
+
+                if self._emergency_cnt >= self.EMERGENCY_TICKS:
+                    return ladder[idx + 1]
+                if self._up_cnt >= up_ticks and self._can_upgrade(elapsed):
+                    return ladder[idx + 1]
+            else:
+                self._up_cnt = 0
+
+            # Single-step downgrade check (blocked during high thermal state)
+            if idx > 0 and self._emergency_cnt == 0:
+                next_lower = ladder[idx - 1]
+                if normalized == "mechrevo_turbo":
+                    dn_cpu, dn_gpu, dn_temp, dn_ticks = 52.0, 55.0, 74.0, 10
+                elif next_lower == "mechrevo_gaming_quiet":
+                    dn_cpu, dn_gpu, dn_temp, dn_ticks = 36.0, 35.0, 66.0, 12
+                else:  # -> mechrevo_office
+                    dn_cpu, dn_gpu, dn_temp, dn_ticks = 20.0, 12.0, 58.0, 15
+
+                temp_cool = (
+                    (self._temp_ema is None or self._temp_ema < dn_temp)
+                    and (raw_temp is None or raw_temp < dn_temp)
+                )
+                if self._cpu_ema < dn_cpu and self._gpu_ema < dn_gpu and temp_cool:
+                    self._down_cnt += 1
+                else:
+                    self._down_cnt = 0
+
+                if self._down_cnt >= dn_ticks and self._can_downgrade(elapsed):
+                    return next_lower
+            else:
+                self._down_cnt = 0
+
+            return current_id
+
+        # On battery: step down gracefully from high AC tiers rather than abrupt drop
+        if current_id in ("mechrevo_turbo", "mechrevo_gaming", "__default_custom_profile__", "mechrevo_gaming_quiet"):
+            step_ladder = self._ac_ladder()
+            normalized = self._normalize_ac_profile(current_id, step_ladder)
+            if normalized is not None:
+                idx = step_ladder.index(normalized)
+                if idx > 0 and (self._last_switch_at is None or elapsed >= self.BATTERY_STEP_DOWN_DWELL):
+                    return step_ladder[idx - 1]
+            return current_id
+
+        if current_id == "mechrevo_battery":
+            self._down_cnt = 0
+            temp_hot = self._temp_ema is not None and self._temp_ema >= 76.0
+            if self._cpu_ema >= 58.0 or temp_hot:
+                self._up_cnt += 1
+            else:
+                self._up_cnt = 0
+            if self._emergency_cnt >= self.EMERGENCY_TICKS:
+                return "mechrevo_office"
+            if self._up_cnt >= 6 and self._can_upgrade(elapsed):
                 return "mechrevo_office"
             return current_id
 
-        self._high_cnt = 0
-        self._med_cnt = 0
-        self._low_cnt = 0
-        if cpu_pct >= 55.0:
-            self._bat_high_cnt += 1
-            self._bat_low_cnt = 0
-        elif cpu_pct < 25.0:
-            self._bat_low_cnt += 1
-            self._bat_high_cnt = 0
-        else:
-            self._bat_high_cnt = 0
-            self._bat_low_cnt = 0
+        if current_id == "mechrevo_office":
+            self._up_cnt = 0
+            temp_cool = (
+                (self._temp_ema is None or self._temp_ema < 58.0)
+                and (raw_temp is None or raw_temp < 58.0)
+            )
+            if self._cpu_ema < 20.0 and temp_cool and self._emergency_cnt == 0:
+                self._down_cnt += 1
+            else:
+                self._down_cnt = 0
+            if self._down_cnt >= 15 and self._can_downgrade(elapsed):
+                return "mechrevo_battery"
+            return current_id
 
-        if self._bat_high_cnt >= 3:
-            return "mechrevo_office"
-        if self._bat_low_cnt >= 8 or current_id in (None, "mechrevo_gaming", "mechrevo_turbo"):
-            return "mechrevo_battery"
-        return current_id
+        self.reset_counters()
+        return "mechrevo_battery"
 
     def tick(self, current_id: str | None = None, now: float | None = None) -> str | None:
         if now is None:
@@ -1044,9 +1296,10 @@ class AutoModeController:
             return None
         self._next_tick_at = now + self.poll_interval
         if not is_auto_mode_enabled():
-            self.reset_counters()
-            self._prev_cpu = None
+            self.reset_state()
             return None
+        if self._detected_quiet_step is None:
+            self._detected_quiet_step = "mechrevo_gaming_quiet" in _read_available_profile_ids()
         self._tick_count += 1
         idle, total = _read_cpu_times()
         if self._prev_cpu is None:
@@ -1062,16 +1315,17 @@ class AutoModeController:
             self._gpu_util = _read_dgpu_util()
         elif not ac:
             self._gpu_util = 0
+        temp_c = _read_thermal_celsius()
         if current_id is None:
             _, current_id = get_current_mode_info()
-        target_id = self.choose_target(current_id, ac, cpu_pct, self._gpu_util)
+        target_id = self.choose_target(current_id, ac, cpu_pct, self._gpu_util, temp_c=temp_c, now=now)
         if target_id and target_id != current_id:
             _apply_profile_id(target_id)
-            self._low_cnt = 0
-            self._bat_low_cnt = 0
+            self.record_transition(current_id, target_id, now)
+            temp_str = f"{self._temp_ema:.1f}C" if self._temp_ema is not None else "n/a"
             print(
                 f"[*] 自动调档: {current_id} -> {target_id} "
-                f"(ac={int(ac)}, cpu={cpu_pct:.1f}%, gpu={self._gpu_util}%)",
+                f"(ac={int(ac)}, cpu_ema={self._cpu_ema:.1f}%, gpu_ema={self._gpu_ema:.1f}%, temp_ema={temp_str})",
                 flush=True,
             )
             return target_id
@@ -1113,11 +1367,31 @@ def set_mode(mode_name: str, notify: bool = False) -> None:
     }
     mode_key = mode_name.lower().strip()
     if mode_key == "auto":
-        target_id = "mechrevo_office" if _is_ac_online() else "mechrevo_battery"
-        _apply_profile_id(target_id)
+        ac_online = _is_ac_online()
+        try:
+            _, active_id = get_current_mode_info()
+        except Exception:
+            active_id = None
+        if ac_online:
+            ac_valid = (
+                "mechrevo_office",
+                "mechrevo_gaming_quiet",
+                "mechrevo_gaming",
+                "mechrevo_turbo",
+            )
+            target_id = active_id if active_id in ac_valid else "mechrevo_office"
+        else:
+            if active_id in ("mechrevo_battery", "mechrevo_office"):
+                target_id = active_id
+            elif active_id in ("mechrevo_gaming_quiet", "mechrevo_gaming", "mechrevo_turbo"):
+                target_id = "mechrevo_office"
+            else:
+                target_id = "mechrevo_battery"
+        if target_id != active_id:
+            _apply_profile_id(target_id)
         set_auto_mode_enabled(True)
         title_name = "自动负载模式 (Auto)"
-        desc_info = "闲时自动省电，负载上升时自动切至游戏/狂暴档位"
+        desc_info = "平滑滤波与温度门控逐级调档，减少风扇急转急停"
         if notify:
             send_notification(
                 "机械革命控制台",
