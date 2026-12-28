@@ -21,7 +21,7 @@ TCC CpuWorker.applyCpuProfile 的该分支明确调用
 ## 档位分工
 
 - **办公**：powersave governor、balance_power 偏好、0.8–3.2GHz 请求范围，
-  全部 24 个逻辑 CPU 在线，保留睿频。风扇下限请求仍为 60%。
+  全部 24 个逻辑 CPU 在线，保留睿频。默认采用 `Custom` 静音风扇曲线（`minimumFanspeed: 0`，≤50°C 请求 0%，60°C 请求 CPU 20% / GPU 15%，70°C 起线性拉升）。
 - **游戏平衡**：powersave governor、balance_performance 偏好，上限请求仍为
   4.9GHz；各 CPU 的实际可用范围还受自身硬件上限约束。风扇下限仍为 60%。
 - **游戏低噪**：CPU 参数与游戏平衡一致，保留已有的 50% 风扇下限请求。

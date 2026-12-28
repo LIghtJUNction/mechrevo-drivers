@@ -256,7 +256,16 @@ class ShippedFanDefaultsTests(unittest.TestCase):
     def test_new_store_preserves_other_floors_and_disables_turbo_floor(self):
         self.sync()
         profiles = {p['id']: p for p in json.loads(self.path.read_bytes())}
-        for name in ('office', 'gaming', 'turbo'):
+        office_fan = profiles['mechrevo_office']['fan']
+        self.assertTrue(office_fan['useControl'])
+        self.assertEqual(office_fan['fanProfile'], 'Custom')
+        self.assertEqual(office_fan['minimumFanspeed'], 0)
+        self.assertEqual(office_fan['maximumFanspeed'], 100)
+        for table_key in ('tableCPU', 'tableGPU'):
+            points = {pt['temp']: pt['speed'] for pt in office_fan['customFanCurve'][table_key]}
+            self.assertEqual(points[50], 0)
+            self.assertGreaterEqual(points[70], 45)
+        for name in ('gaming', 'turbo'):
             with self.subTest(mode=name):
                 fan = profiles['mechrevo_' + name]['fan']
                 self.assertTrue(fan['useControl'])
